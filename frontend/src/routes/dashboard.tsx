@@ -417,7 +417,7 @@ function Dashboard() {
         </section>
       </div>
 
-      <div className={isAdminLayout ? "mt-6 grid gap-6 lg:grid-cols-2" : "mt-6 space-y-6"}>
+      <div className={isHead ? "mt-6 grid gap-6 lg:grid-cols-2" : "mt-6 space-y-6"}>
         {isHead && (
           <section className="surface-card border border-border/60 p-5 sm:p-7">
             <SectionHeader
@@ -452,9 +452,7 @@ function Dashboard() {
           </section>
         )}
 
-        <section
-          className={`surface-card overflow-hidden border border-border/60 p-5 sm:p-7 ${isAdminLayout ? "lg:h-[430px]" : ""}`}
-        >
+        <section className="surface-card overflow-hidden border border-border/60 p-5 sm:p-7">
           <SectionHeader icon={Clock} title="Distribution Status" />
           <div className="mt-7 space-y-5">
             {[
