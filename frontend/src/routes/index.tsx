@@ -42,7 +42,6 @@ const HIGHLIGHTS = [
   "Barangay to municipal records",
   "Verified registrations",
   "Approved, published reports",
-  "Installable on Android",
 ];
 
 const FEATURES = [
