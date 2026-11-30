@@ -225,20 +225,36 @@ class SeniorCitizenController extends Controller
         abort_if($request->user()->role !== 'admin', 403, 'Only Admin can permanently delete archived records.');
         $senior = SeniorCitizen::onlyTrashed()->where('osca_id_number', $oscaId)->firstOrFail();
         $seniorId = $senior->getKey();
-        $paths = collect(array_values(SeniorCitizen::FILE_COLUMNS))
+        $seniorPaths = collect(array_values(SeniorCitizen::FILE_COLUMNS))
             ->map(fn (string $column) => $senior->{$column})
             ->merge($senior->valid_id_paths ?? [])
             ->filter(fn ($path) => is_string($path) && $path !== '')
             ->unique()
-            ->values()
-            ->all();
+            ->values();
+        $benefitProofPaths = $senior->transactions()
+            ->whereNotNull('attachment_path')
+            ->pluck('attachment_path')
+            ->filter()
+            ->unique()
+            ->values();
+        $paths = $seniorPaths->merge($benefitProofPaths)->unique()->values();
 
         DB::transaction(function () use ($request, $senior) {
             AuditLog::record($request->user(), 'permanently_deleted', $senior);
             $senior->forceDelete();
         });
 
-        if ($paths !== [] && ! Storage::disk(SeniorCitizen::FILE_DISK)->delete($paths)) {
+        $seniorPaths->each(fn (string $path) => PhotoBackup::delete($path));
+        $proofFilesDeleted = $benefitProofPaths->isEmpty()
+            || Storage::disk(SeniorCitizen::FILE_DISK)->delete($benefitProofPaths->all());
+        DB::table('stored_photos')->whereIn('path', $benefitProofPaths->all())->delete();
+        $filesRemain = $paths->contains(
+            fn (string $path) => Storage::disk(SeniorCitizen::FILE_DISK)->exists($path),
+        );
+        $backupsRemain = $paths->isNotEmpty()
+            && DB::table('stored_photos')->whereIn('path', $paths->all())->exists();
+
+        if (! $proofFilesDeleted || $filesRemain || $backupsRemain) {
             Log::error('Private files could not be removed after permanent senior deletion.', [
                 'senior_citizen_id' => $seniorId,
             ]);
