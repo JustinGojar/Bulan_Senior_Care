@@ -1,3 +1,4 @@
+import { benefitForAge } from "./osca-data.ts";
 import type { WorkBook } from "xlsx";
 
 export const attachmentLabels = {
@@ -7,6 +8,40 @@ export const attachmentLabels = {
 };
 
 export type BulkAttachments = Partial<Record<keyof typeof attachmentLabels, File>>;
+export const filenameColumns = {
+  profile_photo: "profile_picture_filename",
+  valid_id: "valid_id_filename_s",
+  birth_certificate: "birth_certificate_filename",
+} as const;
+
+export type ReferencedFile = { field: keyof BulkAttachments; name: string; file?: File };
+
+function templateRecord(headers: string[], row: unknown[]) {
+  const record = Object.fromEntries(headers.map((header, col) => [header, row[col] ?? ""]));
+  const families: string[] = [];
+  headers.forEach((header, col) => {
+    if (!/^family_member_\d+_name$/.test(header)) return;
+    const expected = ["relationship", "age", "status", "occupation"];
+    if (!expected.every((field, index) => headers[col + index + 1] === field)) {
+      throw new Error(
+        "Each family member name must be followed by Relationship, Age, Status and Occupation.",
+      );
+    }
+    const cells = Array.from({ length: 5 }, (_, index) => String(row[col + index] ?? "").trim());
+    if (cells.some(Boolean)) families.push(cells.join(" | "));
+  });
+  if (families.length) record["family_composition"] = families.join("\n");
+  const references: ReferencedFile[] = [];
+  for (const field of Object.keys(filenameColumns) as Array<keyof BulkAttachments>) {
+    const value = String(record[filenameColumns[field]] ?? "").trim();
+    const names = field === "valid_id" ? value.split(";") : [value];
+    for (const name of names.map((item) => item.trim()).filter(Boolean)) {
+      references.push({ field, name });
+    }
+  }
+  return { record, references };
+}
+
 type PackageFiles = Record<string, { content: Uint8Array }>;
 
 const columns: Record<string, keyof BulkAttachments> = {
@@ -211,7 +246,7 @@ export async function readBulkRecords(file: File, XLSX: typeof import("xlsx")) {
     pictures.delete(sheetRow);
     return [
       {
-        record: Object.fromEntries(headers.map((header, col) => [header, row[col] ?? ""])),
+        ...templateRecord(headers, row),
         attachments,
         sheetRow: sheetRow + 1,
       },
@@ -222,4 +257,103 @@ export async function readBulkRecords(file: File, XLSX: typeof import("xlsx")) {
       `A picture on row ${pictures.keys().next().value! + 1} has no matching senior record.`,
     );
   return records;
+}
+
+type XlsxModule = typeof import("xlsx");
+function normalizeBulkDate(value: unknown, XLSX: XlsxModule) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+  }
+  if (typeof value === "number") {
+    const date = XLSX.SSF.parse_date_code(value);
+    if (date)
+      return `${date.y}-${String(date.m).padStart(2, "0")}-${String(date.d).padStart(2, "0")}`;
+  }
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  const monthFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (monthFirst)
+    return `${monthFirst[3]}-${monthFirst[1]!.padStart(2, "0")}-${monthFirst[2]!.padStart(2, "0")}`;
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime())
+    ? text
+    : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
+}
+
+function splitBulkName(value: unknown) {
+  const parts = String(value ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length <= 1) return { firstName: parts[0] ?? "", middleName: "", lastName: "" };
+  return {
+    firstName: parts[0]!,
+    middleName: parts.length > 2 ? parts.slice(1, -1).join(" ") : "",
+    lastName: parts.at(-1)!,
+  };
+}
+
+export function normalizeBulkRecords(
+  records: Awaited<ReturnType<typeof readBulkRecords>>,
+  XLSX: XlsxModule,
+) {
+  return records.map(({ record, attachments, sheetRow, references }) => {
+    const fullName = splitBulkName(record["name"] ?? record["full_name"]);
+    const birthdate = normalizeBulkDate(
+      record["birthdate"] ?? record["date_of_birth"] ?? record["dob"],
+      XLSX,
+    );
+    const age = new Date().getFullYear() - Number(birthdate.slice(0, 4));
+    const listedBenefits = String(record["benefit"] ?? record["benefits"] ?? "").trim();
+    const rawBenefit = listedBenefits.replace(/^Social Pension\s*\+\s*/i, "");
+    const benefit = /^(not provided|n\/a|na|none|-)?$/i.test(rawBenefit)
+      ? benefitForAge(age)
+      : rawBenefit;
+    const fields = {
+      osca_id_number: String(record["osca_id_number"] ?? record["senior_id"] ?? "").trim(),
+      workbook_age: String(record["age_auto"] ?? ""),
+      ...Object.fromEntries(
+        Object.values(filenameColumns).map((key) => [key, String(record[key] ?? "")]),
+      ),
+      first_name: String(record["first_name"] ?? record["given_name"] ?? fullName.firstName).trim(),
+      middle_name: String(record["middle_name"] ?? fullName.middleName).trim(),
+      last_name: String(
+        record["last_name"] ?? record["surname"] ?? record["family_name"] ?? fullName.lastName,
+      ).trim(),
+      birthdate,
+      place_of_birth: String(record["place_of_birth"] ?? record["birthplace"] ?? "").trim(),
+      sex: String(record["sex"] ?? "").toLowerCase(),
+      contact_number: String(
+        record["contact_number"] ??
+          record["contact_numb"] ??
+          record["contact"] ??
+          record["phone_number"] ??
+          "",
+      ).trim(),
+      barangay: String(record["barangay"] ?? "").trim(),
+      address: String(
+        record["address"] ??
+          record["complete_address"] ??
+          record["complete_address_house_no_street"] ??
+          "",
+      ).trim(),
+      civil_status: String(record["civil_status"] ?? "").trim(),
+      educational_attainment: String(record["educational_attainment"] ?? "").trim(),
+      other_skills: String(record["other_skills"] ?? "").trim(),
+      family_composition: String(record["family_composition"] ?? "").trim(),
+      association_name: String(record["association_name"] ?? "").trim(),
+      association_address: String(record["association_address"] ?? "").trim(),
+      association_membership_date: normalizeBulkDate(
+        record["date_of_membership"] ??
+          record["association_membership_date"] ??
+          record["date_membership"],
+        XLSX,
+      ),
+      association_position: String(
+        record["association_position"] ?? record["position"] ?? "",
+      ).trim(),
+      benefit,
+    };
+    return { fields, attachments, sheetRow, references };
+  });
 }

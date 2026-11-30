@@ -1,6 +1,8 @@
 import {
   attachmentLabels,
   readBulkRecords,
+  normalizeBulkRecords,
+  type ReferencedFile,
   type BulkAttachments,
 } from "@/lib/workbook-attachments";
 import { createFileRoute } from "@tanstack/react-router";
@@ -75,7 +77,6 @@ import {
 } from "@/components/ui/dialog";
 import {
   BARANGAYS,
-  benefitForAge,
   benefitLabel,
   INACTIVE_REASONS,
   NOT_ELIGIBLE_REASON,
@@ -184,45 +185,12 @@ function DocumentPreview({
 // The spreadsheet library is large, so it is only downloaded when a bulk upload starts.
 type XlsxModule = typeof import("xlsx");
 
-function normalizeBulkDate(value: unknown, XLSX: XlsxModule) {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-  }
-  if (typeof value === "number") {
-    const date = XLSX.SSF.parse_date_code(value);
-    if (date)
-      return `${date.y}-${String(date.m).padStart(2, "0")}-${String(date.d).padStart(2, "0")}`;
-  }
-  const text = String(value ?? "").trim();
-  if (!text) return "";
-  const monthFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (monthFirst)
-    return `${monthFirst[3]}-${monthFirst[1]!.padStart(2, "0")}-${monthFirst[2]!.padStart(2, "0")}`;
-  const parsed = new Date(text);
-  return Number.isNaN(parsed.getTime())
-    ? text
-    : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
-}
-
 function familyCompositionRows(value: string) {
   return value
     .split(/\r?\n|;(?=\s*[^|;]+\s*\|)/)
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => entry.split("|").map((cell) => cell.trim()));
-}
-
-function splitBulkName(value: unknown) {
-  const parts = String(value ?? "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length <= 1) return { firstName: parts[0] ?? "", middleName: "", lastName: "" };
-  return {
-    firstName: parts[0]!,
-    middleName: parts.length > 2 ? parts.slice(1, -1).join(" ") : "",
-    lastName: parts.at(-1)!,
-  };
 }
 
 async function imageDataUrl(source: File | string) {
@@ -652,6 +620,7 @@ function SeniorRecords() {
     fields: Record<string, string>;
     attachments: BulkAttachments;
     sheetRow: number;
+    references: ReferencedFile[];
   }> | null>(null);
   const bulkFileInput = useRef<HTMLInputElement>(null);
   const bulkImportLock = useRef(false);
@@ -957,52 +926,7 @@ function SeniorRecords() {
       toast.error("You can import a maximum of 500 records at a time. Please split the file.");
       return;
     }
-    const normalizedRecords = records.map(({ record, attachments, sheetRow }) => {
-      const fullName = splitBulkName(record["name"] ?? record["full_name"]);
-      const birthdate = normalizeBulkDate(
-        record["birthdate"] ?? record["date_of_birth"] ?? record["dob"],
-        XLSX,
-      );
-      const age = new Date().getFullYear() - Number(birthdate.slice(0, 4));
-      const rawBenefit = String(record["benefit"] ?? "").trim();
-      const benefit = /^(not provided|n\/a|na|none|-)?$/i.test(rawBenefit)
-        ? benefitForAge(age)
-        : rawBenefit;
-      const fields = {
-        first_name: String(
-          record["first_name"] ?? record["given_name"] ?? fullName.firstName,
-        ).trim(),
-        middle_name: String(record["middle_name"] ?? fullName.middleName).trim(),
-        last_name: String(
-          record["last_name"] ?? record["surname"] ?? record["family_name"] ?? fullName.lastName,
-        ).trim(),
-        birthdate,
-        place_of_birth: String(record["place_of_birth"] ?? record["birthplace"] ?? "").trim(),
-        sex: String(record["sex"] ?? "").toLowerCase(),
-        contact_number: String(
-          record["contact_number"] ??
-            record["contact_numb"] ??
-            record["contact"] ??
-            record["phone_number"] ??
-            "",
-        ).trim(),
-        barangay: String(record["barangay"] ?? "").trim(),
-        address: String(record["address"] ?? record["complete_address"] ?? "").trim(),
-        civil_status: String(record["civil_status"] ?? "").trim(),
-        educational_attainment: String(record["educational_attainment"] ?? "").trim(),
-        other_skills: String(record["other_skills"] ?? "").trim(),
-        family_composition: String(record["family_composition"] ?? "").trim(),
-        association_name: String(record["association_name"] ?? "").trim(),
-        association_address: String(record["association_address"] ?? "").trim(),
-        association_membership_date: normalizeBulkDate(
-          record["date_of_membership"] ?? record["association_membership_date"],
-          XLSX,
-        ),
-        association_position: String(record["association_position"] ?? "").trim(),
-        benefit,
-      };
-      return { fields, attachments, sheetRow };
-    });
+    const normalizedRecords = normalizeBulkRecords(records, XLSX);
     setBulkPreview(normalizedRecords);
   }
 
@@ -1021,7 +945,8 @@ function SeniorRecords() {
       while (completed < bulkPreview.length) {
         const candidates = bulkPreview.slice(completed, completed + 20);
         const withFiles = candidates.findIndex(
-          (record) => Object.keys(record.attachments).length > 0,
+          (record) =>
+            Object.keys(record.attachments).length > 0 || record.references.some((ref) => ref.file),
         );
         const batch = candidates.slice(
           0,
@@ -1571,6 +1496,12 @@ function SeniorRecords() {
               rejected by the server.
             </DialogDescription>
           </DialogHeader>
+          {bulkPreview?.some((row) => row.references.length > 0) && (
+            <p className="text-sm text-muted-foreground">
+              This workbook links to external files. Choose the matching files below to upload them.
+              Unselected files will be saved as filename references only.
+            </p>
+          )}
           {bulkProgress !== null && (
             <div
               role="status"
@@ -1605,7 +1536,7 @@ function SeniorRecords() {
                 </tr>
               </thead>
               <tbody>
-                {(bulkPreview ?? []).slice(0, 50).map(({ fields: record, attachments }, index) => (
+                {(bulkPreview ?? []).map(({ fields: record, attachments, references }, index) => (
                   <tr
                     key={`${record["first_name"]}-${record["last_name"]}-${index}`}
                     className="border-t border-border/60"
@@ -1623,7 +1554,44 @@ function SeniorRecords() {
                     <td className="px-3 py-2">
                       {(Object.keys(attachments) as Array<keyof BulkAttachments>)
                         .map((key) => attachmentLabels[key])
-                        .join(", ") || "None"}
+                        .join(", ") || (references.length ? "" : "None")}
+                      {references.map((ref, refIndex) => (
+                        <label key={refIndex} className="my-2 block">
+                          {attachmentLabels[ref.field]} · {ref.name}
+                          <input
+                            type="file"
+                            disabled={bulkProgress !== null}
+                            accept={
+                              ref.field === "profile_photo"
+                                ? ".pdf,.jpg,.jpeg,.png,.webp"
+                                : ".pdf,.jpg,.jpeg,.png"
+                            }
+                            className="block max-w-48"
+                            onChange={(event) => {
+                              const file = event.currentTarget.files?.[0];
+                              setBulkPreview(
+                                (rows) =>
+                                  rows?.map((row, rowIndex) =>
+                                    rowIndex === index
+                                      ? {
+                                          ...row,
+                                          references: row.references.map((item, i) =>
+                                            i === refIndex
+                                              ? {
+                                                  field: item.field,
+                                                  name: item.name,
+                                                  ...(file ? { file } : {}),
+                                                }
+                                              : item,
+                                          ),
+                                        }
+                                      : row,
+                                  ) ?? null,
+                              );
+                            }}
+                          />
+                        </label>
+                      ))}
                     </td>
                   </tr>
                 ))}
@@ -2348,14 +2316,41 @@ function SeniorRecords() {
               <p className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                 Submitted files
               </p>
+              {viewing.workbookDetails && (
+                <dl className="mt-2 text-xs">
+                  {Object.entries({
+                    workbook_age: "Age in workbook",
+                    profile_picture_filename: "Profile filename",
+                    valid_id_filename_s: "Valid ID filenames",
+                    birth_certificate_filename: "Birth certificate filename",
+                  }).map(
+                    ([key, label]) =>
+                      viewing.workbookDetails?.[key] && (
+                        <div key={key}>
+                          <dt className="font-semibold">{label}</dt>
+                          <dd>{viewing.workbookDetails[key]}</dd>
+                        </div>
+                      ),
+                  )}
+                </dl>
+              )}
               <div className="mt-3 flex flex-wrap items-start gap-3">
-                {viewing.photoPath && (
+                {(viewing.photoPath || viewing.profilePdfPath) && (
                   <PrivateFileLink
-                    path={seniorFileUrl(viewing.id, "photo", viewing.photoPath)}
+                    path={seniorFileUrl(
+                      viewing.id,
+                      "photo",
+                      (viewing.photoPath || viewing.profilePdfPath)!,
+                    )}
                     className="flex w-20 flex-col gap-2 text-xs font-semibold"
                   >
-                    <PrivateImage
-                      path={seniorFileUrl(viewing.id, "photo", viewing.photoPath)}
+                    <DocumentPreview
+                      storedPath={(viewing.photoPath || viewing.profilePdfPath)!}
+                      path={seniorFileUrl(
+                        viewing.id,
+                        "photo",
+                        (viewing.photoPath || viewing.profilePdfPath)!,
+                      )}
                       alt={`${viewing.name} profile`}
                       className="h-20 w-20 rounded-lg border border-border/60 object-cover"
                     />
