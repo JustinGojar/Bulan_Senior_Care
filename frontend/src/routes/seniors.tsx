@@ -663,6 +663,8 @@ function SeniorRecords() {
   const [archiveTotal, setArchiveTotal] = useState(0);
   const [archiveRefresh, setArchiveRefresh] = useState(0);
   const [archiveDeleting, setArchiveDeleting] = useState<string | null>(null);
+  const [selectedArchiveIds, setSelectedArchiveIds] = useState<string[]>([]);
+  const [archiveBulkAction, setArchiveBulkAction] = useState<"restore" | "delete" | null>(null);
   const [reviewingRequestId, setReviewingRequestId] = useState<number | null>(null);
   const [reviewRequest, setReviewRequest] = useState<SeniorEditRequest | null>(null);
   const [decliningRequest, setDecliningRequest] = useState(false);
@@ -737,6 +739,9 @@ function SeniorRecords() {
   );
 
   const rows = seniors;
+  const allArchivePageSelected =
+    archivedRecords.length > 0 &&
+    archivedRecords.every((record) => selectedArchiveIds.includes(record.osca_id_number));
 
   useEffect(() => {
     if (!archiveOpen) return;
@@ -750,6 +755,18 @@ function SeniorRecords() {
         toast.error(error instanceof Error ? error.message : "Unable to load barangay filters."),
       );
   }, [archiveOpen]);
+
+  useEffect(() => {
+    setSelectedArchiveIds([]);
+  }, [
+    archiveOpen,
+    archivePage,
+    archiveSearch,
+    archiveBarangayFilter,
+    archiveBenefitFilter,
+    archiveSexFilter,
+    archiveStatusFilter,
+  ]);
 
   useEffect(() => {
     if (!archiveOpen) return;
@@ -775,6 +792,10 @@ function SeniorRecords() {
           );
           setArchiveLastPage(result.last_page);
           setArchiveTotal(result.total);
+          if (result.current_page > result.last_page) {
+            setArchivePage(result.last_page);
+            return;
+          }
         } catch (error) {
           if (active)
             toast.error(error instanceof Error ? error.message : "Unable to load the archive.");
@@ -801,15 +822,32 @@ function SeniorRecords() {
 
   function openArchive() {
     setArchivePage(1);
+    setSelectedArchiveIds([]);
     setArchiveOpen(true);
   }
 
   function removeArchivedRecord(oscaId: string) {
     const remaining = archivedRecords.filter((record) => record.osca_id_number !== oscaId);
     setArchivedRecords(remaining);
+    setSelectedArchiveIds((selected) => selected.filter((id) => id !== oscaId));
     setArchiveTotal((total) => Math.max(0, total - 1));
     if (remaining.length === 0 && archivePage > 1) setArchivePage((page) => page - 1);
     else setArchiveRefresh((refresh) => refresh + 1);
+  }
+
+  function toggleArchiveRecord(oscaId: string) {
+    setSelectedArchiveIds((selected) =>
+      selected.includes(oscaId) ? selected.filter((id) => id !== oscaId) : [...selected, oscaId],
+    );
+  }
+
+  function toggleAllArchiveRecords() {
+    const pageIds = archivedRecords.map((record) => record.osca_id_number);
+    setSelectedArchiveIds((selected) =>
+      allArchivePageSelected
+        ? selected.filter((id) => !pageIds.includes(id))
+        : [...new Set([...selected, ...pageIds])],
+    );
   }
 
   async function restoreRecord(oscaId: string) {
@@ -846,6 +884,64 @@ function SeniorRecords() {
       setArchiveRefresh((refresh) => refresh + 1);
     } finally {
       setArchiveDeleting(null);
+    }
+  }
+
+  async function actOnSelectedArchiveRecords(action: "restore" | "delete") {
+    const selected = archivedRecords.filter((record) =>
+      selectedArchiveIds.includes(record.osca_id_number),
+    );
+    if (selected.length === 0 || archiveBulkAction !== null) return;
+
+    if (action === "delete") {
+      const confirmed = await confirm({
+        title: `Permanently delete ${selected.length} archived records?`,
+        description:
+          "The selected records, attached files, and benefit history will be permanently deleted. This cannot be undone.",
+        confirmLabel: "Delete permanently",
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+
+    setArchiveBulkAction(action);
+    try {
+      const results = await Promise.allSettled(
+        selected.map(async (record) => {
+          await apiFetch(`/seniors/archive/${encodeURIComponent(record.osca_id_number)}`, {
+            method: action === "delete" ? "DELETE" : "POST",
+          });
+          return record.osca_id_number;
+        }),
+      );
+      const succeeded = results
+        .filter((result): result is PromiseFulfilledResult<string> => result.status === "fulfilled")
+        .map((result) => result.value);
+      const failed = results.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      setSelectedArchiveIds([]);
+      setArchiveRefresh((refresh) => refresh + 1);
+      if (viewing && succeeded.includes(viewing.id)) {
+        setViewing(null);
+        setViewingArchive(null);
+      }
+      if (action === "restore" && succeeded.length > 0) reload();
+
+      const actionLabel = action === "delete" ? "permanently deleted" : "restored";
+      if (failed.length === 0) {
+        toast.success(
+          `${succeeded.length} archived ${succeeded.length === 1 ? "record" : "records"} ${actionLabel}.`,
+        );
+      } else {
+        const reason = failed[0]?.reason;
+        const detail = reason instanceof Error ? ` ${reason.message}` : "";
+        toast.error(
+          `${succeeded.length} of ${selected.length} records ${actionLabel}; ${failed.length} failed.${detail}`,
+        );
+      }
+    } finally {
+      setArchiveBulkAction(null);
     }
   }
 
@@ -1567,8 +1663,10 @@ function SeniorRecords() {
               <span className="sr-only">Search archived records</span>
               <input
                 value={archiveSearch}
+                disabled={archiveBulkAction !== null || archiveDeleting !== null}
                 onChange={(event) => {
                   setArchiveSearch(event.target.value);
+                  setSelectedArchiveIds([]);
                   setArchivePage(1);
                 }}
                 placeholder="Search archived records..."
@@ -1586,10 +1684,12 @@ function SeniorRecords() {
                   label: barangay,
                 })),
               ]}
+              disabled={archiveBulkAction !== null || archiveDeleting !== null}
               searchable
               className="w-full"
               onChange={(value) => {
                 setArchiveBarangayFilter(value);
+                setSelectedArchiveIds([]);
                 setArchivePage(1);
               }}
             />
@@ -1601,10 +1701,12 @@ function SeniorRecords() {
                 { value: "All", label: "All Benefits" },
                 ...benefitOptions.map((benefit) => ({ value: benefit, label: benefit })),
               ]}
+              disabled={archiveBulkAction !== null || archiveDeleting !== null}
               searchable
               className="w-full"
               onChange={(value) => {
                 setArchiveBenefitFilter(value);
+                setSelectedArchiveIds([]);
                 setArchivePage(1);
               }}
             />
@@ -1617,9 +1719,11 @@ function SeniorRecords() {
                 { value: "female", label: "Female" },
                 { value: "male", label: "Male" },
               ]}
+              disabled={archiveBulkAction !== null || archiveDeleting !== null}
               className="w-full"
               onChange={(value) => {
                 setArchiveSexFilter(value);
+                setSelectedArchiveIds([]);
                 setArchivePage(1);
               }}
             />
@@ -1633,9 +1737,11 @@ function SeniorRecords() {
                 { value: "pending", label: "Pending" },
                 { value: "inactive", label: "Inactive" },
               ]}
+              disabled={archiveBulkAction !== null || archiveDeleting !== null}
               className="w-full"
               onChange={(value) => {
                 setArchiveStatusFilter(value);
+                setSelectedArchiveIds([]);
                 setArchivePage(1);
               }}
             />
@@ -1652,12 +1758,14 @@ function SeniorRecords() {
               <button
                 type="button"
                 className="font-semibold text-primary hover:underline"
+                disabled={archiveBulkAction !== null || archiveDeleting !== null}
                 onClick={() => {
                   setArchiveSearch("");
                   setArchiveBarangayFilter("All");
                   setArchiveBenefitFilter("All");
                   setArchiveSexFilter("All");
                   setArchiveStatusFilter("All");
+                  setSelectedArchiveIds([]);
                   setArchivePage(1);
                 }}
               >
@@ -1665,6 +1773,60 @@ function SeniorRecords() {
               </button>
             )}
           </div>
+          {archiveTotal > 0 && archivedRecords.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
+              <label className="inline-flex items-center gap-2 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={allArchivePageSelected}
+                  onChange={toggleAllArchiveRecords}
+                  disabled={
+                    archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                  }
+                  aria-label="Select all archived records on this page"
+                  className="h-4 w-4 accent-[var(--navy)]"
+                />
+                Select all on this page
+              </label>
+              {selectedArchiveIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="mr-1 text-xs text-muted-foreground">
+                    {selectedArchiveIds.length} selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void actOnSelectedArchiveRecords("restore")}
+                    disabled={
+                      archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                    }
+                    className={`${secondaryButtonClass} h-9 px-3`}
+                  >
+                    {archiveBulkAction === "restore" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Undo2 className="h-4 w-4" />
+                    )}
+                    Restore selected
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void actOnSelectedArchiveRecords("delete")}
+                    disabled={
+                      archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                    }
+                    className={`${secondaryButtonClass} h-9 border-destructive/30 px-3 text-destructive hover:border-destructive/60 hover:bg-destructive/5`}
+                  >
+                    {archiveBulkAction === "delete" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                    Delete selected
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
             {archiveLoading ? (
               <RowSkeletons
@@ -1694,6 +1856,16 @@ function SeniorRecords() {
                   key={record.osca_id_number}
                   className={`${tileClass} flex flex-col gap-3 p-3 transition-colors hover:border-ring/40 sm:flex-row sm:items-center`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selectedArchiveIds.includes(record.osca_id_number)}
+                    onChange={() => toggleArchiveRecord(record.osca_id_number)}
+                    disabled={
+                      archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                    }
+                    aria-label={`Select ${record.osca_id_number}`}
+                    className="h-4 w-4 shrink-0 accent-[var(--navy)]"
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -1746,7 +1918,9 @@ function SeniorRecords() {
                       onClick={() => restoreRecord(record.osca_id_number)}
                       aria-label={`Restore ${record.osca_id_number}`}
                       title="Restore record"
-                      disabled={archiveDeleting !== null}
+                      disabled={
+                        archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                      }
                       className={`${secondaryButtonClass} h-9 px-3`}
                     >
                       <Undo2 className="h-4 w-4" />
@@ -1757,7 +1931,9 @@ function SeniorRecords() {
                       onClick={() => void permanentlyDeleteRecord(record)}
                       aria-label={`Permanently delete ${record.osca_id_number}`}
                       title="Permanently delete record"
-                      disabled={archiveDeleting !== null}
+                      disabled={
+                        archiveLoading || archiveBulkAction !== null || archiveDeleting !== null
+                      }
                       className={`${secondaryButtonClass} h-9 border-destructive/30 px-3 text-destructive hover:border-destructive/60 hover:bg-destructive/5`}
                     >
                       {archiveDeleting === record.osca_id_number ? (
@@ -1781,8 +1957,16 @@ function SeniorRecords() {
                 <button
                   type="button"
                   className={`${secondaryButtonClass} h-9 px-3`}
-                  disabled={archiveLoading || archivePage <= 1}
-                  onClick={() => setArchivePage((page) => page - 1)}
+                  disabled={
+                    archiveLoading ||
+                    archiveBulkAction !== null ||
+                    archiveDeleting !== null ||
+                    archivePage <= 1
+                  }
+                  onClick={() => {
+                    setSelectedArchiveIds([]);
+                    setArchivePage((page) => page - 1);
+                  }}
                 >
                   <ChevronLeft className="h-4 w-4" />
                   Previous
@@ -1790,8 +1974,16 @@ function SeniorRecords() {
                 <button
                   type="button"
                   className={`${secondaryButtonClass} h-9 px-3`}
-                  disabled={archiveLoading || archivePage >= archiveLastPage}
-                  onClick={() => setArchivePage((page) => page + 1)}
+                  disabled={
+                    archiveLoading ||
+                    archiveBulkAction !== null ||
+                    archiveDeleting !== null ||
+                    archivePage >= archiveLastPage
+                  }
+                  onClick={() => {
+                    setSelectedArchiveIds([]);
+                    setArchivePage((page) => page + 1);
+                  }}
                 >
                   Next
                   <ChevronRight className="h-4 w-4" />
