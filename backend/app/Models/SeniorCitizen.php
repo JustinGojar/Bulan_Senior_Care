@@ -43,7 +43,7 @@ class SeniorCitizen extends Model
         'civil_status', 'educational_attainment', 'other_skills', 'family_composition',
         'association_name', 'association_address', 'association_membership_date', 'association_position',
         'living_arrangement', 'registration_date', 'status',
-        'photo_path', 'id_document_path', 'valid_id_path', 'valid_id_paths', 'birth_certificate_path',
+        'photo_path', 'id_document_path', 'valid_id_path', 'valid_id_paths', 'birth_certificate_path', 'workbook_details',
         'privacy_consent_version', 'privacy_consent_at',
         'inactive_reason', 'date_of_death', 'death_certificate_path', 'inactive_remarks',
         'inactivated_by', 'inactivated_at',
@@ -87,6 +87,7 @@ class SeniorCitizen extends Model
     {
         return [
             'valid_id_paths' => 'array',
+            'workbook_details' => 'array',
             'birthdate' => 'date',
             'registration_date' => 'date',
             'privacy_consent_at' => 'datetime',

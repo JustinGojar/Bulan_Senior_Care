@@ -124,7 +124,7 @@ function Pager({
 function AgeThresholdPage() {
   const navigate = useNavigate();
   const currentUser = getStoredUser();
-  const { loadAllSeniors } = useSeniors({ excludePending: true });
+  const { loadAllSeniors } = useSeniors({ status: "active" });
   const [seniors, setSeniors] = useState<Senior[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);

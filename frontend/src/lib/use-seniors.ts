@@ -80,6 +80,7 @@ export async function loadEligibilityFlag(
   grantName?: string,
 ): Promise<EligibilityFlag | null> {
   const senior = mapSenior(await apiFetch<ApiSenior>(`/seniors/${encodeURIComponent(oscaId)}`));
+  if (senior.status !== "Active") return null;
   const program =
     BENEFIT_PROGRAMS.find((item) => item.name === grantName?.trim()) ??
     findNewEligibilityFlags([senior])[0]?.program;
@@ -126,7 +127,9 @@ export function mapSenior(senior: ApiSenior): Senior {
     benefit: senior.benefit?.benefit_name ?? senior.benefits?.[0]?.benefit_name ?? fallbackBenefit,
     status:
       senior.status === "active" ? "Active" : senior.status === "pending" ? "Pending" : "Inactive",
-    photoPath: senior.photo_path ?? null,
+    workbookDetails: senior.workbook_details ?? null,
+    profilePdfPath: senior.photo_path?.endsWith(".pdf") ? senior.photo_path : null,
+    photoPath: senior.photo_path?.endsWith(".pdf") ? null : (senior.photo_path ?? null),
     idDocumentPath: senior.id_document_path ?? null,
     validIdPath: senior.valid_id_path ?? senior.id_document_path ?? null,
     validIdPaths: senior.valid_id_paths?.length

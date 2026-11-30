@@ -194,6 +194,7 @@ export type ApiSenior = {
   address?: string | null;
   contact_number?: string | null;
   photo_path?: string | null;
+  workbook_details?: Record<string, string> | null;
   id_document_path?: string | null;
   valid_id_path?: string | null;
   valid_id_paths?: string[] | null;
@@ -876,14 +877,45 @@ export function releaseDocumentUrl(releaseId: number, document: ReleaseDocument)
   return `/benefit-releases/${releaseId}/documents/${document.id}?v=${encodeURIComponent(document.path)}`;
 }
 
-export function bulkCreateSeniors(records: Array<Record<string, string>>) {
+export function bulkCreateSeniors(
+  records: Array<{
+    fields: Record<string, string>;
+    attachments: Record<string, File>;
+    references?: Array<{ field: string; file?: File }>;
+  }>,
+) {
+  let body: FormData | string;
+  if (
+    records.some(
+      (record) =>
+        Object.keys(record.attachments).length || record.references?.some((ref) => ref.file),
+    )
+  ) {
+    const form = new FormData();
+    records.forEach(({ fields, attachments, references }, index) => {
+      for (const [key, value] of Object.entries(fields))
+        form.append(`records[${index}][${key}]`, value);
+      for (const [key, file] of Object.entries(attachments))
+        form.append(`records[${index}][${key}]`, file);
+      for (const { field, file } of references ?? []) {
+        if (file)
+          form.append(
+            field === "valid_id" ? `records[${index}][valid_ids][]` : `records[${index}][${field}]`,
+            file,
+          );
+      }
+    });
+    body = form;
+  } else {
+    body = JSON.stringify({ records: records.map((record) => record.fields) });
+  }
   return apiFetch<{
     created: Array<{ row: number; osca_id_number: string }>;
     failed: Array<{ row: number; message: string }>;
     message: string;
   }>("/seniors/bulk", {
     method: "POST",
-    body: JSON.stringify({ records }),
+    body,
   });
 }
 

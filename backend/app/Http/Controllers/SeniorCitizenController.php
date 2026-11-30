@@ -656,15 +656,21 @@ class SeniorCitizenController extends Controller
         } else {
             RolePermissions::authorizeSystem($request->user(), 'seniors.create');
         }
-        $rows = $request->input('records');
+        $rows = $request->all()['records'] ?? null;
         abort_if(! is_array($rows) || count($rows) === 0, 422, 'At least one senior record is required.');
         abort_if(count($rows) > 500, 422, 'You can import a maximum of 500 records at a time.');
 
         $created = [];
         $failed = [];
+        $attachmentRules = array_intersect_key($this->rules(), array_flip(['profile_photo', 'valid_id', 'valid_ids', 'valid_ids.*', 'birth_certificate']));
         foreach ($rows as $index => $row) {
             $data = is_array($row) ? $row : [];
-            $validator = Validator::make($data, [
+            $fileRules = $attachmentRules;
+            if (($data['profile_photo'] ?? null) instanceof \Illuminate\Http\UploadedFile && $data['profile_photo']->isValid() && $data['profile_photo']->getMimeType() === 'application/pdf') {
+                $fileRules['profile_photo'] = ['file', 'mimes:pdf', 'max:5120'];
+            }
+            $detailKeys = ['profile_picture_filename', 'valid_id_filename_s', 'birth_certificate_filename', 'workbook_age'];
+            $validator = Validator::make($data, $fileRules + array_fill_keys($detailKeys, ['nullable', 'string', 'max:2048']) + [
                 'osca_id_number' => ['nullable', 'string', 'max:50'],
                 'first_name' => ['required', 'string', 'max:100'],
                 'last_name' => ['required', 'string', 'max:100'],
@@ -688,8 +694,10 @@ class SeniorCitizenController extends Controller
                 continue;
             }
 
+            $workbookDetails = array_filter(array_intersect_key($data, array_flip($detailKeys)), fn ($value) => $value !== null && $value !== '');
+            $storedPaths = [];
             try {
-                $senior = DB::transaction(function () use ($data, $request) {
+                $senior = DB::transaction(function () use ($data, $request, $workbookDetails, &$storedPaths) {
                     $barangay = Barangay::where('barangay_name', $data['barangay'])
                         ->orWhere(function ($query) use ($data) {
                             $query->where('barangay_name', 'like', $data['barangay'].' (%)');
@@ -718,7 +726,23 @@ class SeniorCitizenController extends Controller
                         $oscaId = $this->nextOscaId();
                     }
 
-                    $senior = SeniorCitizen::create([
+                    foreach (['profile_photo' => 'photo_path', 'valid_id' => 'valid_id_path', 'birth_certificate' => 'birth_certificate_path'] as $field => $column) {
+                        if (isset($data[$field])) {
+                            $directory = $field === 'profile_photo' ? 'senior-photos' : 'senior-documents';
+                            $storedPaths[$column] = PhotoBackup::store($data[$field], $directory);
+                        }
+                    }
+                    $documentPaths = $storedPaths;
+                    $idPaths = isset($documentPaths['valid_id_path']) ? [$documentPaths['valid_id_path']] : [];
+                    foreach ($data['valid_ids'] ?? [] as $file) {
+                        $path = PhotoBackup::store($file, 'senior-documents');
+                        $storedPaths[] = $path;
+                        $idPaths[] = $path;
+                    }
+                    $senior = SeniorCitizen::create($documentPaths + [
+                        'valid_id_path' => $idPaths[0] ?? null,
+                        'valid_id_paths' => $idPaths ?: null,
+                        'workbook_details' => $workbookDetails ?: null,
                         'osca_id_number' => $oscaId,
                         'first_name' => $data['first_name'],
                         'middle_name' => $data['middle_name'] ?? null,
@@ -747,6 +771,9 @@ class SeniorCitizenController extends Controller
                     return $senior;
                 });
             } catch (\Throwable $exception) {
+                foreach ($storedPaths as $path) {
+                    PhotoBackup::delete($path);
+                }
                 $failed[] = ['row' => $index + 2, 'message' => $exception->getMessage()];
                 continue;
             }
@@ -1022,7 +1049,7 @@ class SeniorCitizenController extends Controller
         $year = now()->year;
         $last = SeniorCitizen::withTrashed()
             ->where('osca_id_number', 'like', "BSC-{$year}-%")
-            ->orderByDesc('id')
+            ->orderByDesc('osca_id_number')
             ->value('osca_id_number');
 
         return sprintf('BSC-%d-%04d', $year, $last ? ((int) substr($last, -4)) + 1 : 1);

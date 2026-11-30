@@ -7,6 +7,8 @@ use App\Models\Benefit;
 use App\Models\SeniorCitizen;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class SeniorBulkUploadTest extends TestCase
@@ -152,6 +154,76 @@ class SeniorBulkUploadTest extends TestCase
             'association_name' => 'Senior Citizens Association of Zone 8',
             'association_position' => 'Member',
         ]);
+    }
+
+    public function test_multipart_bulk_import_saves_all_three_private_files_only_for_valid_rows(): void
+    {
+        Storage::fake(SeniorCitizen::FILE_DISK);
+        $admin = User::factory()->create(['role' => 'admin']);
+        Benefit::create([
+            'benefit_name' => 'Social Pension', 'benefit_type' => 'social_pension',
+            'min_age' => 60, 'amount' => 3000, 'funding_source' => 'national',
+            'schedule' => 'quarterly', 'status' => 'active',
+        ]);
+        $row = [
+            'first_name' => 'Maria', 'last_name' => 'Santos', 'birthdate' => '1960-01-01',
+            'sex' => 'female', 'contact_number' => '09123456789',
+            'barangay' => 'Zone 8', 'benefit' => 'Social Pension',
+        ];
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yS9kAAAAASUVORK5CYII=');
+        $columns = ['profile_photo' => 'photo_path', 'valid_id' => 'valid_id_path', 'birth_certificate' => 'birth_certificate_path'];
+        foreach ($columns as $field => $column) {
+            $row[$field] = UploadedFile::fake()->createWithContent($field.'.png', $png.$field);
+        }
+        $invalid = array_merge($row, [
+            'first_name' => 'Invalid',
+            'valid_id' => UploadedFile::fake()->createWithContent('id.txt', 'invalid image'),
+        ]);
+        $this->actingAs($admin, 'sanctum')->post('/api/seniors/bulk', ['records' => [$invalid, $row]], ['Accept' => 'application/json'])
+            ->assertCreated()->assertJsonPath('failed.0.row', 2)->assertJsonPath('created.0.row', 3);
+
+        $senior = SeniorCitizen::sole();
+        $this->assertSame('Maria', $senior->first_name);
+        $this->assertSame([$senior->valid_id_path], $senior->valid_id_paths);
+        foreach ($columns as $field => $column) {
+            $path = $senior->$column;
+            $this->assertSame($png.$field, Storage::disk(SeniorCitizen::FILE_DISK)->get($path));
+            $this->assertDatabaseHas('stored_photos', ['path' => $path, 'contents' => base64_encode($png.$field)]);
+        }
+        $this->assertCount(3, Storage::disk(SeniorCitizen::FILE_DISK)->allFiles());
+    }
+
+    public function test_bulk_workbook_keeps_references_and_stores_pdf_profile_and_both_ids(): void
+    {
+        Storage::fake(SeniorCitizen::FILE_DISK);
+        Benefit::create([
+            'benefit_name' => 'Social Pension', 'benefit_type' => 'social_pension',
+            'min_age' => 60, 'amount' => 3000, 'funding_source' => 'national',
+            'schedule' => 'quarterly', 'status' => 'active',
+        ]);
+        $fields = [
+            'osca_id_number' => 'BSC-2026-0042', 'first_name' => 'Maria', 'last_name' => 'Santos',
+            'birthdate' => '1960-01-01', 'sex' => 'female', 'contact_number' => '09123456789',
+            'barangay' => 'Zone 8', 'benefit' => 'Social Pension', 'workbook_age' => '66',
+            'profile_picture_filename' => 'Scans/profile.pdf', 'valid_id_filename_s' => 'front.pdf; back.pdf',
+            'birth_certificate_filename' => 'birth.pdf',
+            'profile_photo' => UploadedFile::fake()->createWithContent('profile.pdf', '%PDF-1.4 profile'),
+            'valid_ids' => [
+                UploadedFile::fake()->createWithContent('front.pdf', '%PDF-1.4 front'),
+                UploadedFile::fake()->createWithContent('back.pdf', '%PDF-1.4 back'),
+            ],
+        ];
+        $this->actingAs(User::factory()->create(['role' => 'admin']), 'sanctum')
+            ->post('/api/seniors/bulk', ['records' => [$fields]], ['Accept' => 'application/json'])
+            ->assertCreated()->assertJsonCount(0, 'failed');
+        $senior = SeniorCitizen::sole();
+        $this->assertSame($fields['osca_id_number'], $senior->osca_id_number);
+        $this->assertSame('birth.pdf', $senior->workbook_details['birth_certificate_filename']);
+        $this->assertNull($senior->birth_certificate_path);
+        $disk = Storage::disk(SeniorCitizen::FILE_DISK);
+        $this->assertSame('%PDF-1.4 profile', $disk->get($senior->photo_path));
+        $this->assertSame($senior->valid_id_paths[0], $senior->valid_id_path);
+        $this->assertSame(['%PDF-1.4 front', '%PDF-1.4 back'], array_map(fn ($path) => $disk->get($path), $senior->valid_id_paths));
     }
 
     public function test_bulk_import_returns_row_error_for_underage_record(): void

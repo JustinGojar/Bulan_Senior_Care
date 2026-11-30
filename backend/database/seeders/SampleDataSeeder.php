@@ -55,7 +55,8 @@ class SampleDataSeeder extends Seeder
         $this->call(BscaPresidentSeeder::class);
 
         // Samples from the earlier five-per-barangay seeder used "DEMO-" IDs; replace them.
-        SeniorCitizen::withTrashed()->where('osca_id_number', 'like', 'DEMO-%')->forceDelete();
+        SeniorCitizen::withTrashed()->where('osca_id_number', 'like', 'DEMO-%')
+            ->where('osca_id_number', 'not like', 'DEMO-BSC-%')->forceDelete();
 
         $benefits = Benefit::where('status', 'active')->get()->keyBy('benefit_type');
         $period = 'Sample Q3 '.today()->year;

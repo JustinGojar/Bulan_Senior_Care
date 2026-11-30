@@ -24,14 +24,23 @@ class PhotoBackup
 
     public static function store(UploadedFile $photo, string $directory): string
     {
-        $path = $photo->store($directory, self::diskFor($directory));
-        DB::table('stored_photos')->insert([
-            'path' => $path,
-            'mime_type' => $photo->getMimeType(),
-            'contents' => base64_encode($photo->get()),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $disk = self::diskFor($directory);
+        $path = $photo->store($directory, $disk);
+        if ($path === false) {
+            throw new \RuntimeException('The uploaded file could not be saved.');
+        }
+        try {
+            DB::table('stored_photos')->insert([
+                'path' => $path,
+                'mime_type' => $photo->getMimeType(),
+                'contents' => base64_encode($photo->get()),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Throwable $exception) {
+            Storage::disk($disk)->delete($path);
+            throw $exception;
+        }
 
         return $path;
     }

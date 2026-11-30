@@ -24,6 +24,8 @@ export type Senior = {
   contact: string;
   benefit: string;
   status: "Active" | "Pending" | "Inactive";
+  workbookDetails?: Record<string, string> | null;
+  profilePdfPath?: string | null;
   photoPath?: string | null;
   idDocumentPath?: string | null;
   validIdPath?: string | null;
