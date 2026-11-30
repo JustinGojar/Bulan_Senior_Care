@@ -43,6 +43,7 @@ Route::middleware(['token.idle', 'auth:sanctum', 'verified.api', 'password.chang
     Route::post('/admin/barangay-presidents', [AuthController::class, 'createBarangayPresident']);
     Route::get('/seniors/archive', [SeniorCitizenController::class, 'archive']);
     Route::post('/seniors/archive/{oscaId}/restore', [SeniorCitizenController::class, 'restore']);
+    Route::delete('/seniors/archive/{oscaId}', [SeniorCitizenController::class, 'destroyArchived']);
     Route::post('/seniors/{senior}/archive', [SeniorCitizenController::class, 'archiveRecord']);
     Route::post('/seniors/{senior}/deceased', [SeniorCitizenController::class, 'markDeceased']);
     Route::post('/seniors/{senior}/reject', [SeniorCitizenController::class, 'reject']);

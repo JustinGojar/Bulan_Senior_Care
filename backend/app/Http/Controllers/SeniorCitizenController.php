@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -164,9 +165,46 @@ class SeniorCitizenController extends Controller
 
         // With the same relations as the list, so an archived record opens in the same view.
         $archived = SeniorCitizen::onlyTrashed()
-            ->with(['barangay:id,barangay_name', 'benefit:id,benefit_name', 'encoder:id,name,role', 'inactivator:id,name,role'])
-            ->latest('deleted_at')
-            ->paginate(25);
+            ->with(['barangay:id,barangay_name', 'benefit:id,benefit_name', 'encoder:id,name,role', 'inactivator:id,name,role']);
+        $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'barangay' => ['nullable', 'string', 'max:100'],
+            'benefit' => ['nullable', 'string', 'max:100'],
+            'sex' => ['nullable', 'in:male,female'],
+            'status' => ['nullable', 'in:active,pending,inactive'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        if ($request->filled('search')) {
+            $search = $request->string('search')->trim()->toString();
+            $matchesAnyField = fn ($query, string $term) => $query->where('osca_id_number', 'like', "%{$term}%")
+                ->orWhere('last_name', 'like', "%{$term}%")
+                ->orWhere('first_name', 'like', "%{$term}%")
+                ->orWhere('middle_name', 'like', "%{$term}%")
+                ->orWhereHas('barangay', fn ($barangayQuery) => $barangayQuery->where('barangay_name', 'like', "%{$term}%"));
+            $words = preg_split('/\s+/', $search, -1, PREG_SPLIT_NO_EMPTY);
+            $archived->where(fn ($query) => $query
+                ->where(fn ($phrase) => $matchesAnyField($phrase, $search))
+                ->orWhere(function ($allWords) use ($words, $matchesAnyField) {
+                    foreach ($words as $word) {
+                        $allWords->where(fn ($wordQuery) => $matchesAnyField($wordQuery, $word));
+                    }
+                }));
+        }
+        if ($request->filled('barangay')) {
+            $barangay = $request->string('barangay')->toString();
+            $archived->whereHas('barangay', fn ($query) => $query->where('barangay_name', $barangay));
+        }
+        if ($request->filled('benefit')) {
+            $benefit = $request->string('benefit')->toString();
+            $archived->whereHas('benefit', fn ($query) => $query->where('benefit_name', $benefit));
+        }
+        if ($request->filled('sex')) {
+            $archived->where('sex', $request->string('sex')->toString());
+        }
+        if ($request->filled('status')) {
+            $archived->where('status', $request->string('status')->toString());
+        }
+        $archived = $archived->latest('deleted_at')->paginate($request->integer('per_page', 25));
         // Who archived each record, from its latest "deleted" audit entry.
         $archivers = AuditLog::query()
             ->with('actor:id,name')
@@ -180,6 +218,37 @@ class SeniorCitizenController extends Controller
         $archived->getCollection()->each(fn (SeniorCitizen $senior) => $senior->setAttribute('archived_by', $archivers[$senior->id] ?? null));
 
         return response()->json($archived);
+    }
+
+    public function destroyArchived(Request $request, string $oscaId): JsonResponse
+    {
+        abort_if($request->user()->role !== 'admin', 403, 'Only Admin can permanently delete archived records.');
+        $senior = SeniorCitizen::onlyTrashed()->where('osca_id_number', $oscaId)->firstOrFail();
+        $seniorId = $senior->getKey();
+        $paths = collect(array_values(SeniorCitizen::FILE_COLUMNS))
+            ->map(fn (string $column) => $senior->{$column})
+            ->merge($senior->valid_id_paths ?? [])
+            ->filter(fn ($path) => is_string($path) && $path !== '')
+            ->unique()
+            ->values()
+            ->all();
+
+        DB::transaction(function () use ($request, $senior) {
+            AuditLog::record($request->user(), 'permanently_deleted', $senior);
+            $senior->forceDelete();
+        });
+
+        if ($paths !== [] && ! Storage::disk(SeniorCitizen::FILE_DISK)->delete($paths)) {
+            Log::error('Private files could not be removed after permanent senior deletion.', [
+                'senior_citizen_id' => $seniorId,
+            ]);
+
+            return response()->json([
+                'message' => 'The record was deleted, but some stored files could not be removed. Contact support.',
+            ], 500);
+        }
+
+        return response()->json(status: 204);
     }
 
     public function restore(Request $request, string $oscaId): JsonResponse

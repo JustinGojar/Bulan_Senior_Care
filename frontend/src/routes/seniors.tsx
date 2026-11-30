@@ -19,6 +19,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trash2,
   Undo2,
   Upload,
   UserRound,
@@ -651,6 +652,17 @@ function SeniorRecords() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archivedRecords, setArchivedRecords] = useState<ArchivedSenior[]>([]);
   const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveSearch, setArchiveSearch] = useState("");
+  const [archiveBarangayFilter, setArchiveBarangayFilter] = useState("All");
+  const [archiveBenefitFilter, setArchiveBenefitFilter] = useState("All");
+  const [archiveSexFilter, setArchiveSexFilter] = useState("All");
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState("All");
+  const [archiveBarangayOptions, setArchiveBarangayOptions] = useState<string[]>(BARANGAYS);
+  const [archivePage, setArchivePage] = useState(1);
+  const [archiveLastPage, setArchiveLastPage] = useState(1);
+  const [archiveTotal, setArchiveTotal] = useState(0);
+  const [archiveRefresh, setArchiveRefresh] = useState(0);
+  const [archiveDeleting, setArchiveDeleting] = useState<string | null>(null);
   const [reviewingRequestId, setReviewingRequestId] = useState<number | null>(null);
   const [reviewRequest, setReviewRequest] = useState<SeniorEditRequest | null>(null);
   const [decliningRequest, setDecliningRequest] = useState(false);
@@ -726,30 +738,114 @@ function SeniorRecords() {
 
   const rows = seniors;
 
-  async function openArchive() {
-    setArchiveOpen(true);
-    setArchiveLoading(true);
-    try {
-      const result = await apiFetch<{ data: ArchivedSenior[] }>("/seniors/archive");
-      setArchivedRecords(
-        result.data.filter((record): record is ArchivedSenior => Boolean(record?.osca_id_number)),
+  useEffect(() => {
+    if (!archiveOpen) return;
+    getBarangays()
+      .then((barangays) => {
+        setArchiveBarangayOptions([
+          ...new Set([...BARANGAYS, ...barangays.map((barangay) => barangay.barangay_name)]),
+        ]);
+      })
+      .catch((error: unknown) =>
+        toast.error(error instanceof Error ? error.message : "Unable to load barangay filters."),
       );
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to load the archive.");
-    } finally {
-      setArchiveLoading(false);
-    }
+  }, [archiveOpen]);
+
+  useEffect(() => {
+    if (!archiveOpen) return;
+    let active = true;
+    const timer = window.setTimeout(
+      async () => {
+        setArchiveLoading(true);
+        const params = new URLSearchParams({ page: String(archivePage), per_page: "25" });
+        if (archiveSearch.trim()) params.set("search", archiveSearch.trim());
+        if (archiveBarangayFilter !== "All") params.set("barangay", archiveBarangayFilter);
+        if (archiveBenefitFilter !== "All") params.set("benefit", archiveBenefitFilter);
+        if (archiveSexFilter !== "All") params.set("sex", archiveSexFilter);
+        if (archiveStatusFilter !== "All") params.set("status", archiveStatusFilter);
+        try {
+          const result = await apiFetch<PaginatedResponse<ArchivedSenior>>(
+            `/seniors/archive?${params.toString()}`,
+          );
+          if (!active) return;
+          setArchivedRecords(
+            result.data.filter((record): record is ArchivedSenior =>
+              Boolean(record?.osca_id_number),
+            ),
+          );
+          setArchiveLastPage(result.last_page);
+          setArchiveTotal(result.total);
+        } catch (error) {
+          if (active)
+            toast.error(error instanceof Error ? error.message : "Unable to load the archive.");
+        } finally {
+          if (active) setArchiveLoading(false);
+        }
+      },
+      archiveSearch.trim() ? 250 : 0,
+    );
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    archiveOpen,
+    archivePage,
+    archiveSearch,
+    archiveBarangayFilter,
+    archiveBenefitFilter,
+    archiveSexFilter,
+    archiveStatusFilter,
+    archiveRefresh,
+  ]);
+
+  function openArchive() {
+    setArchivePage(1);
+    setArchiveOpen(true);
+  }
+
+  function removeArchivedRecord(oscaId: string) {
+    const remaining = archivedRecords.filter((record) => record.osca_id_number !== oscaId);
+    setArchivedRecords(remaining);
+    setArchiveTotal((total) => Math.max(0, total - 1));
+    if (remaining.length === 0 && archivePage > 1) setArchivePage((page) => page - 1);
+    else setArchiveRefresh((refresh) => refresh + 1);
   }
 
   async function restoreRecord(oscaId: string) {
     try {
       await apiFetch(`/seniors/archive/${encodeURIComponent(oscaId)}/restore`, { method: "POST" });
-      setArchivedRecords((records) => records.filter((record) => record.osca_id_number !== oscaId));
+      removeArchivedRecord(oscaId);
       if (viewingArchive && viewing?.id === oscaId) setViewing(null);
       reload();
       toast.success(`${oscaId} was restored.`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to restore the record.");
+    }
+  }
+
+  async function permanentlyDeleteRecord(record: ArchivedSenior) {
+    const name = [record.first_name, record.last_name].filter(Boolean).join(" ");
+    const confirmed = await confirm({
+      title: "Permanently delete this record?",
+      description: `${name} (${record.osca_id_number}) and its attached files and benefit history will be permanently deleted. This cannot be undone.`,
+      confirmLabel: "Delete permanently",
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    setArchiveDeleting(record.osca_id_number);
+    try {
+      await apiFetch(`/seniors/archive/${encodeURIComponent(record.osca_id_number)}`, {
+        method: "DELETE",
+      });
+      removeArchivedRecord(record.osca_id_number);
+      toast.success(`${record.osca_id_number} was permanently deleted.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to delete the archived record.");
+      setArchiveRefresh((refresh) => refresh + 1);
+    } finally {
+      setArchiveDeleting(null);
     }
   }
 
@@ -1457,36 +1553,146 @@ function SeniorRecords() {
       </Dialog>
 
       <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="flex max-h-[85vh] w-[calc(100vw-2rem)] flex-col overflow-hidden sm:max-w-5xl">
           <DialogHeader>
             <DialogTitle className="font-display">Archived records</DialogTitle>
             <DialogDescription>
-              Archived records are kept with all their information. Select one to view it, or
-              restore it to the registry.
+              Search and filter archived records. Select a record to review it, restore it, or
+              permanently delete it.
             </DialogDescription>
           </DialogHeader>
-          {archiveLoading ? (
-            <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
+            <label className="relative col-span-2 min-w-0 sm:col-span-4 lg:col-span-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <span className="sr-only">Search archived records</span>
+              <input
+                value={archiveSearch}
+                onChange={(event) => {
+                  setArchiveSearch(event.target.value);
+                  setArchivePage(1);
+                }}
+                placeholder="Search archived records..."
+                className={`${fieldClass} h-10 pl-9 text-xs sm:h-11 sm:text-sm`}
+              />
+            </label>
+            <IconSelect
+              label="Barangay"
+              icon={<MapPin />}
+              value={archiveBarangayFilter}
+              options={[
+                { value: "All", label: "All Barangays" },
+                ...archiveBarangayOptions.map((barangay) => ({
+                  value: barangay,
+                  label: barangay,
+                })),
+              ]}
+              searchable
+              className="w-full"
+              onChange={(value) => {
+                setArchiveBarangayFilter(value);
+                setArchivePage(1);
+              }}
+            />
+            <IconSelect
+              label="Benefit"
+              icon={<HandCoins />}
+              value={archiveBenefitFilter}
+              options={[
+                { value: "All", label: "All Benefits" },
+                ...benefitOptions.map((benefit) => ({ value: benefit, label: benefit })),
+              ]}
+              searchable
+              className="w-full"
+              onChange={(value) => {
+                setArchiveBenefitFilter(value);
+                setArchivePage(1);
+              }}
+            />
+            <IconSelect
+              label="Sex"
+              icon={<VenusAndMars />}
+              value={archiveSexFilter}
+              options={[
+                { value: "All", label: "All" },
+                { value: "female", label: "Female" },
+                { value: "male", label: "Male" },
+              ]}
+              className="w-full"
+              onChange={(value) => {
+                setArchiveSexFilter(value);
+                setArchivePage(1);
+              }}
+            />
+            <IconSelect
+              label="Status"
+              icon={<UserRound />}
+              value={archiveStatusFilter}
+              options={[
+                { value: "All", label: "All Status" },
+                { value: "active", label: "Active" },
+                { value: "pending", label: "Pending" },
+                { value: "inactive", label: "Inactive" },
+              ]}
+              className="w-full"
+              onChange={(value) => {
+                setArchiveStatusFilter(value);
+                setArchivePage(1);
+              }}
+            />
+          </div>
+          <div className="flex min-h-6 items-center justify-between gap-3 text-xs text-muted-foreground">
+            <span>
+              {archiveTotal} archived {archiveTotal === 1 ? "record" : "records"}
+            </span>
+            {(archiveSearch ||
+              archiveBarangayFilter !== "All" ||
+              archiveBenefitFilter !== "All" ||
+              archiveSexFilter !== "All" ||
+              archiveStatusFilter !== "All") && (
+              <button
+                type="button"
+                className="font-semibold text-primary hover:underline"
+                onClick={() => {
+                  setArchiveSearch("");
+                  setArchiveBarangayFilter("All");
+                  setArchiveBenefitFilter("All");
+                  setArchiveSexFilter("All");
+                  setArchiveStatusFilter("All");
+                  setArchivePage(1);
+                }}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+            {archiveLoading ? (
               <RowSkeletons
                 count={3}
                 avatar={false}
                 label="Loading archive"
                 className={`${tileClass} py-3`}
               />
-            </div>
-          ) : archivedRecords.length === 0 ? (
-            <EmptyState
-              compact
-              icon={Archive}
-              title="No archived records"
-              description="Records that are archived are kept here with all their information."
-            />
-          ) : (
-            <div className="max-h-80 space-y-2 overflow-y-auto">
-              {archivedRecords.map((record) => (
+            ) : archiveTotal === 0 ? (
+              <EmptyState
+                compact
+                icon={Archive}
+                title="No archived records found"
+                description={
+                  archiveSearch ||
+                  archiveBarangayFilter !== "All" ||
+                  archiveBenefitFilter !== "All" ||
+                  archiveSexFilter !== "All" ||
+                  archiveStatusFilter !== "All"
+                    ? "Try changing or clearing the selected filters."
+                    : "Records that are archived are kept here with all their information."
+                }
+              />
+            ) : (
+              archivedRecords.map((record) => (
                 <div
                   key={record.osca_id_number}
-                  className={`${tileClass} flex items-center justify-between gap-4 py-3 transition-colors hover:border-ring/40`}
+                  className={`${tileClass} flex flex-col gap-3 p-3 transition-colors hover:border-ring/40 sm:flex-row sm:items-center`}
                 >
                   <button
                     type="button"
@@ -1497,23 +1703,100 @@ function SeniorRecords() {
                     aria-label={`View archived record ${record.osca_id_number}`}
                     className="min-w-0 flex-1 text-left"
                   >
-                    <p className="text-sm font-semibold">{record.osca_id_number}</p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {[record.first_name, record.last_name].filter(Boolean).join(" ")} · Archived{" "}
-                      {new Date(record.deleted_at).toLocaleDateString()}
-                    </p>
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+                      <div className="min-w-0 lg:w-56 lg:shrink-0">
+                        <p className="truncate text-sm font-semibold">
+                          {[record.first_name, record.last_name].filter(Boolean).join(" ")}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {record.osca_id_number}
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs sm:flex-1 lg:grid-cols-4">
+                        <p className="truncate">
+                          <span className="text-muted-foreground">Barangay: </span>
+                          {record.barangay?.barangay_name || "—"}
+                        </p>
+                        <p className="truncate">
+                          <span className="text-muted-foreground">Benefit: </span>
+                          {record.benefit?.benefit_name || "—"}
+                        </p>
+                        <p className="truncate">
+                          <span className="text-muted-foreground">Status: </span>
+                          {seniorStatusLabel({
+                            status:
+                              record.status === "active"
+                                ? "Active"
+                                : record.status === "pending"
+                                  ? "Pending"
+                                  : "Inactive",
+                            inactiveReason: record.inactive_reason ?? "",
+                          })}
+                        </p>
+                        <p className="truncate">
+                          <span className="text-muted-foreground">Archived: </span>
+                          {new Date(record.deleted_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
                   </button>
-                  <button
-                    onClick={() => restoreRecord(record.osca_id_number)}
-                    aria-label={`Restore ${record.osca_id_number}`}
-                    title="Restore record"
-                    className={`${secondaryButtonClass} h-9 shrink-0 px-3`}
-                  >
-                    <Undo2 className="h-4 w-4" />
-                    Restore
-                  </button>
+                  <div className="flex shrink-0 gap-2 sm:ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => restoreRecord(record.osca_id_number)}
+                      aria-label={`Restore ${record.osca_id_number}`}
+                      title="Restore record"
+                      disabled={archiveDeleting !== null}
+                      className={`${secondaryButtonClass} h-9 px-3`}
+                    >
+                      <Undo2 className="h-4 w-4" />
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void permanentlyDeleteRecord(record)}
+                      aria-label={`Permanently delete ${record.osca_id_number}`}
+                      title="Permanently delete record"
+                      disabled={archiveDeleting !== null}
+                      className={`${secondaryButtonClass} h-9 border-destructive/30 px-3 text-destructive hover:border-destructive/60 hover:bg-destructive/5`}
+                    >
+                      {archiveDeleting === record.osca_id_number ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                      Delete
+                    </button>
+                  </div>
                 </div>
-              ))}
+              ))
+            )}
+          </div>
+          {archiveLastPage > 1 && (
+            <div className="flex items-center justify-between border-t border-border/60 pt-3">
+              <span className="text-xs text-muted-foreground">
+                Page {archivePage} of {archiveLastPage}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={`${secondaryButtonClass} h-9 px-3`}
+                  disabled={archiveLoading || archivePage <= 1}
+                  onClick={() => setArchivePage((page) => page - 1)}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className={`${secondaryButtonClass} h-9 px-3`}
+                  disabled={archiveLoading || archivePage >= archiveLastPage}
+                  onClick={() => setArchivePage((page) => page + 1)}
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           )}
         </DialogContent>
