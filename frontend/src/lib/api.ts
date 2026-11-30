@@ -876,14 +876,29 @@ export function releaseDocumentUrl(releaseId: number, document: ReleaseDocument)
   return `/benefit-releases/${releaseId}/documents/${document.id}?v=${encodeURIComponent(document.path)}`;
 }
 
-export function bulkCreateSeniors(records: Array<Record<string, string>>) {
+export function bulkCreateSeniors(
+  records: Array<{ fields: Record<string, string>; attachments: Record<string, File> }>,
+) {
+  let body: FormData | string;
+  if (records.some((record) => Object.keys(record.attachments).length)) {
+    const form = new FormData();
+    records.forEach(({ fields, attachments }, index) => {
+      for (const [key, value] of Object.entries(fields))
+        form.append(`records[${index}][${key}]`, value);
+      for (const [key, file] of Object.entries(attachments))
+        form.append(`records[${index}][${key}]`, file);
+    });
+    body = form;
+  } else {
+    body = JSON.stringify({ records: records.map((record) => record.fields) });
+  }
   return apiFetch<{
     created: Array<{ row: number; osca_id_number: string }>;
     failed: Array<{ row: number; message: string }>;
     message: string;
   }>("/seniors/bulk", {
     method: "POST",
-    body: JSON.stringify({ records }),
+    body,
   });
 }
 

@@ -1,3 +1,8 @@
+import {
+  attachmentLabels,
+  readBulkRecords,
+  type BulkAttachments,
+} from "@/lib/workbook-attachments";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Archive,
@@ -176,14 +181,6 @@ function DocumentPreview({
   return null;
 }
 
-function normalizeBulkHeader(header: unknown) {
-  return String(header ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_|_$/g, "");
-}
-
 // The spreadsheet library is large, so it is only downloaded when a bulk upload starts.
 type XlsxModule = typeof import("xlsx");
 
@@ -226,25 +223,6 @@ function splitBulkName(value: unknown) {
     middleName: parts.length > 2 ? parts.slice(1, -1).join(" ") : "",
     lastName: parts.at(-1)!,
   };
-}
-
-async function readBulkRecords(file: File, XLSX: XlsxModule) {
-  const workbook = XLSX.read(await file.arrayBuffer(), {
-    type: "array",
-    cellDates: true,
-    sheets: 0,
-    sheetRows: 502,
-    cellFormula: false,
-    cellHTML: false,
-  });
-  const sheet = workbook.Sheets[workbook.SheetNames[0]!];
-  if (!sheet) return [] as Record<string, unknown>[];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
-  const headers = (rows[0] ?? []).map(normalizeBulkHeader);
-  return rows
-    .slice(1)
-    .filter((row) => row.some((value) => String(value ?? "").trim()))
-    .map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ""])));
 }
 
 async function imageDataUrl(source: File | string) {
@@ -670,7 +648,11 @@ function SeniorRecords() {
   const [decliningRequest, setDecliningRequest] = useState(false);
   const [declineReason, setDeclineReason] = useState("");
   const [benefitTransactions, setBenefitTransactions] = useState<BenefitTransaction[]>([]);
-  const [bulkPreview, setBulkPreview] = useState<Array<Record<string, string>> | null>(null);
+  const [bulkPreview, setBulkPreview] = useState<Array<{
+    fields: Record<string, string>;
+    attachments: BulkAttachments;
+    sheetRow: number;
+  }> | null>(null);
   const bulkFileInput = useRef<HTMLInputElement>(null);
   const bulkImportLock = useRef(false);
   const [bulkProgress, setBulkProgress] = useState<number | null>(null);
@@ -954,13 +936,17 @@ function SeniorRecords() {
       return;
     }
 
-    let records: Record<string, unknown>[];
+    let records: Awaited<ReturnType<typeof readBulkRecords>>;
     let XLSX: XlsxModule;
     try {
       XLSX = await import("xlsx");
       records = await readBulkRecords(file, XLSX);
-    } catch {
-      toast.error("Unable to read the file. Please upload a valid CSV or Excel file.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to read the file. Please upload a valid CSV or Excel file.",
+      );
       return;
     }
     if (records.length === 0) {
@@ -971,7 +957,7 @@ function SeniorRecords() {
       toast.error("You can import a maximum of 500 records at a time. Please split the file.");
       return;
     }
-    const normalizedRecords = records.map((record) => {
+    const normalizedRecords = records.map(({ record, attachments, sheetRow }) => {
       const fullName = splitBulkName(record["name"] ?? record["full_name"]);
       const birthdate = normalizeBulkDate(
         record["birthdate"] ?? record["date_of_birth"] ?? record["dob"],
@@ -982,7 +968,7 @@ function SeniorRecords() {
       const benefit = /^(not provided|n\/a|na|none|-)?$/i.test(rawBenefit)
         ? benefitForAge(age)
         : rawBenefit;
-      return {
+      const fields = {
         first_name: String(
           record["first_name"] ?? record["given_name"] ?? fullName.firstName,
         ).trim(),
@@ -1015,6 +1001,7 @@ function SeniorRecords() {
         association_position: String(record["association_position"] ?? "").trim(),
         benefit,
       };
+      return { fields, attachments, sheetRow };
     });
     setBulkPreview(normalizedRecords);
   }
@@ -1031,11 +1018,22 @@ function SeniorRecords() {
         message: "",
       };
       // Small batches provide confirmed progress and avoid one long-running request.
-      for (let offset = 0; offset < bulkPreview.length; offset += 20) {
-        const batch = bulkPreview.slice(offset, offset + 20);
+      while (completed < bulkPreview.length) {
+        const candidates = bulkPreview.slice(completed, completed + 20);
+        const withFiles = candidates.findIndex(
+          (record) => Object.keys(record.attachments).length > 0,
+        );
+        const batch = candidates.slice(
+          0,
+          withFiles < 0 ? candidates.length : Math.max(1, withFiles),
+        );
         const response = await bulkCreateSeniors(batch);
-        result.created.push(...response.created.map((row) => ({ ...row, row: row.row + offset })));
-        result.failed.push(...response.failed.map((row) => ({ ...row, row: row.row + offset })));
+        result.created.push(
+          ...response.created.map((row) => ({ ...row, row: batch[row.row - 2]!.sheetRow })),
+        );
+        result.failed.push(
+          ...response.failed.map((row) => ({ ...row, row: batch[row.row - 2]!.sheetRow })),
+        );
         completed += batch.length;
         setBulkProgress(completed);
       }
@@ -1603,10 +1601,11 @@ function SeniorRecords() {
                   <th className="px-3 py-2.5 font-semibold">Birthdate</th>
                   <th className="px-3 py-2.5 font-semibold">Sex</th>
                   <th className="px-3 py-2.5 font-semibold">Barangay</th>
+                  <th className="px-3 py-2.5 font-semibold">Attachments</th>
                 </tr>
               </thead>
               <tbody>
-                {(bulkPreview ?? []).slice(0, 50).map((record, index) => (
+                {(bulkPreview ?? []).slice(0, 50).map(({ fields: record, attachments }, index) => (
                   <tr
                     key={`${record["first_name"]}-${record["last_name"]}-${index}`}
                     className="border-t border-border/60"
@@ -1620,6 +1619,11 @@ function SeniorRecords() {
                     </td>
                     <td className="px-3 py-2">
                       {record["barangay"] || <span className="text-destructive">Missing</span>}
+                    </td>
+                    <td className="px-3 py-2">
+                      {(Object.keys(attachments) as Array<keyof BulkAttachments>)
+                        .map((key) => attachmentLabels[key])
+                        .join(", ") || "None"}
                     </td>
                   </tr>
                 ))}
