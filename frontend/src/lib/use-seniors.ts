@@ -80,6 +80,7 @@ export async function loadEligibilityFlag(
   grantName?: string,
 ): Promise<EligibilityFlag | null> {
   const senior = mapSenior(await apiFetch<ApiSenior>(`/seniors/${encodeURIComponent(oscaId)}`));
+  if (senior.status !== "Active") return null;
   const program =
     BENEFIT_PROGRAMS.find((item) => item.name === grantName?.trim()) ??
     findNewEligibilityFlags([senior])[0]?.program;
