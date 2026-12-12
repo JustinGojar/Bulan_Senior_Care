@@ -39,6 +39,7 @@ class SyncFacebookAnnouncements extends Command
 
         $response = Http::acceptJson()
             ->withToken($accessToken)
+            ->withoutRedirecting()
             ->timeout(20)
             ->get("https://graph.facebook.com/{$graphVersion}/{$pageId}/posts", [
                 'fields' => 'id,message,story,permalink_url,full_picture,created_time',
@@ -46,7 +47,7 @@ class SyncFacebookAnnouncements extends Command
             ]);
 
         if (! $response->successful()) {
-            $this->error('Facebook Graph API request failed: '.($response->json('error.message') ?? 'Unknown error'));
+            $this->error('Facebook Graph API request failed (HTTP '.$response->status().').');
 
             return self::FAILURE;
         }

@@ -22,7 +22,7 @@ php artisan migrate --seed
 php artisan serve --port=8000
 ```
 
-Set `DB_DATABASE=osca`, `DB_USERNAME`, and `DB_PASSWORD` in `.env` for the XAMPP MySQL instance. Seeded demo accounts use the frontend emails and the password `password` for local development only.
+Set `DB_DATABASE=osca`, `DB_USERNAME`, and `DB_PASSWORD` in your local `.env` for XAMPP. Before the first local migration or seed, set `OSCA_SUPER_ADMIN_PASSWORD` and `OSCA_DEMO_PASSWORD` to sign in to the new demo accounts. Set `OSCA_BSCA_DEFAULT_PASSWORD` for a separate BSCA password. Unset passwords are generated privately. To regain access to an existing account, use the password reset flow.
 
 ### Gmail password reset emails
 

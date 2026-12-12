@@ -129,8 +129,8 @@ class AgeThresholdNotificationTest extends TestCase
         Bus::assertDispatchedAfterResponse(DeliverAdvisory::class, 1);
         Bus::assertDispatchedAfterResponse(DeliverAdvisory::class, fn (DeliverAdvisory $job) => $job->channel === 'email'
             && $job->recipient === 'president@example.test'
-            && $job->subject === 'Lola Reyes can now claim the Centenarian Award'
-            && $job->message === 'Lola Reyes has turned 100. You can now claim these benefits: Social Pension and Centenarian Award.');
+            && $job->releaseSchedule === null
+            && ! str_contains(serialize($job), 'Lola Reyes'));
     }
 
     public function test_milestone_email_is_skipped_when_email_advisories_are_off(): void

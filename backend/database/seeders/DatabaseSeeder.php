@@ -61,8 +61,6 @@ class DatabaseSeeder extends Seeder
             Role::findOrCreate($role, 'web');
         }
 
-        $createdDemoAccounts = false;
-        $createdSuperAdmin = false;
         foreach ($accounts as $account) {
             $user = User::firstOrCreate(
                 ['email' => $account['email']],
@@ -70,19 +68,6 @@ class DatabaseSeeder extends Seeder
             );
             $user->forceFill(['email_verified_at' => $user->email_verified_at ?? now()])->save();
             $user->syncRoles([$account['role']]);
-            if ($account['role'] !== 'admin') {
-                $createdDemoAccounts = $createdDemoAccounts || $user->wasRecentlyCreated;
-            } else {
-                $createdSuperAdmin = $user->wasRecentlyCreated;
-            }
-        }
-
-        if ($createdSuperAdmin) {
-            $this->command?->info("Super Admin temporary password: {$superAdminPassword}");
-            $this->command?->warn('Change it after the first sign-in.');
-        }
-        if ($createdDemoAccounts) {
-            $this->command?->info("Demo account password: {$demoPassword}");
         }
 
         $this->call(BenefitSeeder::class);

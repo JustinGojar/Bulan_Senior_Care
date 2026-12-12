@@ -341,7 +341,12 @@ export function SeniorFormDialog({
           if (cancelled) return;
           setDuplicateWarning(
             res.duplicate
-              ? `Possible duplicate — a record is already registered (OSCA ID ${res.osca_id_number}). ${res.message ?? ""}`
+              ? [
+                  res.message || "Possible duplicate registration.",
+                  res.osca_id_number && `OSCA ID ${res.osca_id_number}`,
+                ]
+                  .filter(Boolean)
+                  .join(" ")
               : null,
           );
         })

@@ -20,9 +20,8 @@ class AdvisoryDispatcher
             ->where('barangay_id', $senior->barangay_id)
             ->get(['email']);
 
-        $message = "Registration for {$senior->first_name} {$senior->last_name} (OSCA ID: {$senior->osca_id_number}) is awaiting validation.";
         foreach ($presidents as $president) {
-            self::email($president->email, 'Senior registration pending validation', $message);
+            self::email($president->email);
         }
     }
 
@@ -33,16 +32,15 @@ class AdvisoryDispatcher
             return;
         }
 
-        $subject = "{$benefitName} distribution schedule";
-        $message = "{$benefitName} distribution is scheduled for {$releaseDate} ({$periodLabel}).";
+        $schedule = ['name' => $benefitName, 'period' => $periodLabel, 'date' => $releaseDate];
         User::query()
             ->where('role', 'president')
             ->where('status', 'active')
             ->when($barangayIds !== null, fn ($presidents) => $presidents->whereIn('barangay_id', $barangayIds))
             ->select(['id', 'email'])
-            ->chunkById(100, function ($presidents) use ($subject, $message): void {
+            ->chunkById(100, function ($presidents) use ($schedule): void {
                 foreach ($presidents as $president) {
-                    self::email($president->email, $subject, $message);
+                    self::email($president->email, $schedule);
                 }
             });
     }
@@ -52,17 +50,17 @@ class AdvisoryDispatcher
      * registration decision). Sent right after the response instead of through the queue, so
      * it goes out even when no queue worker is running.
      */
-    public static function emailPresident(User $president, string $subject, string $message): void
+    public static function emailPresident(User $president): void
     {
         if (AdvisorySettings::enabled('email_advisories') && filled($president->email)) {
-            DeliverAdvisory::dispatchAfterResponse('email', $president->email, $subject, $message);
+            DeliverAdvisory::dispatchAfterResponse('email', $president->email);
         }
     }
 
-    private static function email(?string $email, string $subject, string $message): void
+    private static function email(?string $email, ?array $schedule = null): void
     {
         if (filled($email)) {
-            DeliverAdvisory::dispatch('email', $email, $subject, $message);
+            DeliverAdvisory::dispatch('email', $email, $schedule);
         }
     }
 }

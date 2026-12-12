@@ -54,18 +54,15 @@ class BrevoTransport extends AbstractTransport
         try {
             $response = Http::withHeaders(['api-key' => $this->key])
                 ->acceptJson()
+                ->withoutRedirecting()
                 ->timeout($this->timeout)
                 ->post('https://api.brevo.com/v3/smtp/email', $payload);
-        } catch (Throwable $exception) {
-            throw new TransportException('Could not reach Brevo: '.$exception->getMessage(), 0, $exception);
+        } catch (Throwable) {
+            throw new TransportException('Could not reach Brevo.');
         }
 
-        if ($response->failed()) {
-            throw new TransportException(sprintf(
-                'Brevo rejected the email (HTTP %d): %s',
-                $response->status(),
-                $response->json('message') ?? $response->body(),
-            ));
+        if (! $response->successful()) {
+            throw new TransportException(sprintf('Brevo rejected the email (HTTP %d).', $response->status()));
         }
 
         if ($messageId = $response->json('messageId')) {

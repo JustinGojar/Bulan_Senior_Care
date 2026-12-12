@@ -15,10 +15,10 @@ return new class extends Migration
             return;
         }
 
-        // Deploys only run migrations, so this is how the Railway database gets one BSCA account
-        // per barangay (existing accounts and passwords are kept) and 20-30 sample seniors each.
         (new BenefitSeeder)->setContainer(app())->__invoke();
-        (new SampleDataSeeder)->setContainer(app())->__invoke();
+        if (! app()->environment('production')) {
+            (new SampleDataSeeder)->setContainer(app())->__invoke();
+        }
 
         Cache::forget(Barangay::LIST_CACHE_KEY);
     }

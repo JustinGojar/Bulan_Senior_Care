@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
+use Symfony\Component\Mailer\Exception\TransportException;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -41,6 +42,12 @@ class AppServiceProvider extends ServiceProvider
         // Private senior photos and documents, fetched one request per file.
         RateLimiter::for('files', fn (Request $request) => Limit::perMinute(600)
             ->by($request->user()?->id ?: $request->ip()));
+
+        if ($this->app->environment('production')) {
+            Mail::extend('log', static function () {
+                throw new TransportException('Configure a delivery transport for production mail. Logging email bodies is disabled.');
+            });
+        }
 
         // Mail over HTTPS for hosts that block SMTP (Railway outside the Pro plan).
         Mail::extend('brevo', fn (array $config) => new BrevoTransport(

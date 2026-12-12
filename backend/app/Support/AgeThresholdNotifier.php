@@ -81,7 +81,6 @@ class AgeThresholdNotifier
             // in the frontend.
             $message = "{$senior->first_name} {$senior->last_name} has turned {$age}. "
                 ."You can now claim these benefits: Social Pension and {$program->benefit_name}.";
-            $subject = "{$senior->first_name} {$senior->last_name} can now claim the {$program->benefit_name}";
             foreach (self::recipients($senior) as $recipient) {
                 $notification = Notification::firstOrCreate([
                     'recipient_account_id' => $recipient->id,
@@ -95,7 +94,7 @@ class AgeThresholdNotifier
                 ]);
                 // Email the president once, alongside the first in-app notice for this milestone.
                 if ($notification->wasRecentlyCreated && $recipient->role === 'president') {
-                    AdvisoryDispatcher::emailPresident($recipient, $subject, $message);
+                    AdvisoryDispatcher::emailPresident($recipient);
                 }
             }
             $flags++;

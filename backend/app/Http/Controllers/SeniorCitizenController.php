@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class SeniorCitizenController extends Controller
 {
@@ -322,7 +323,6 @@ class SeniorCitizenController extends Controller
         $this->notifyPresidents(
             $request,
             $senior,
-            "{$name} is not eligible",
             "The registration of {$name} ({$senior->osca_id_number}) was marked not eligible. Reason: {$reason}",
             'registration_review',
         );
@@ -395,7 +395,6 @@ class SeniorCitizenController extends Controller
         $this->notifyPresidents(
             $request,
             $senior,
-            "Documents for {$name} need to be fixed",
             "The documents for {$name} ({$senior->osca_id_number}) need to be fixed: {$data['note']}",
         );
 
@@ -406,10 +405,10 @@ class SeniorCitizenController extends Controller
     private function notifyPresidentsOfDecision(Request $request, SeniorCitizen $senior): void
     {
         $name = "{$senior->first_name} {$senior->last_name}";
-        [$subject, $message] = $senior->status === 'active'
-            ? ["{$name} is eligible", "The registration of {$name} ({$senior->osca_id_number}) was approved as eligible. The record is now active."]
-            : ["{$name} is not eligible", "The registration of {$name} ({$senior->osca_id_number}) was marked not eligible."];
-        $this->notifyPresidents($request, $senior, $subject, $message, 'registration_review');
+        $message = $senior->status === 'active'
+            ? "The registration of {$name} ({$senior->osca_id_number}) was approved as eligible. The record is now active."
+            : "The registration of {$name} ({$senior->osca_id_number}) was marked not eligible.";
+        $this->notifyPresidents($request, $senior, $message, 'registration_review');
     }
 
     /** Tells the Admin and Head that a new registration is pending on Eligibility Review. */
@@ -448,13 +447,13 @@ class SeniorCitizenController extends Controller
     }
 
     /** An in-app notification and an email advisory to the senior's barangay president. */
-    private function notifyPresidents(Request $request, SeniorCitizen $senior, string $subject, string $message, string $sourceType = 'document_review'): void
+    private function notifyPresidents(Request $request, SeniorCitizen $senior, string $message, string $sourceType = 'document_review'): void
     {
         User::query()
             ->where('role', 'president')
             ->where('status', 'active')
             ->where('barangay_id', $senior->barangay_id)
-            ->each(function (User $president) use ($request, $senior, $subject, $message, $sourceType): void {
+            ->each(function (User $president) use ($request, $senior, $message, $sourceType): void {
                 Notification::create([
                     'recipient_account_id' => $president->id,
                     'sender_account_id' => $request->user()->id,
@@ -465,7 +464,7 @@ class SeniorCitizenController extends Controller
                     'source_type' => $sourceType,
                     'source_id' => $senior->id,
                 ]);
-                AdvisoryDispatcher::emailPresident($president, $subject, $message);
+                AdvisoryDispatcher::emailPresident($president);
             });
     }
 
@@ -542,7 +541,7 @@ class SeniorCitizenController extends Controller
         $data['privacy_consent_version'] = $consent['privacy_consent_version'];
         $data['privacy_consent_at'] = now();
         // Checked before any file is stored, so a blocked duplicate leaves no uploads behind.
-        $this->abortIfDuplicate($data);
+        $this->abortIfDuplicate($request, $data);
         $replacedPaths = [];
         $this->storeValidIds($request, $data, $replacedPaths);
         foreach (['birth_certificate'] as $documentField) {
@@ -626,11 +625,12 @@ class SeniorCitizenController extends Controller
             'birthdate' => ['required', 'date'],
         ]);
         $existing = $this->findDuplicate($data);
+        $visibleId = $existing && $this->withinScope($request, $existing) ? $existing->osca_id_number : null;
         return response()->json([
             'duplicate' => (bool) $existing,
-            'osca_id_number' => $existing?->osca_id_number ?? null,
+            'osca_id_number' => $visibleId,
             'message' => $existing
-                ? "A senior with the same name and birthdate is already registered (OSCA ID {$existing->osca_id_number})."
+                ? 'A senior with the same name and birthdate is already registered.'
                 : '',
         ]);
     }
@@ -643,7 +643,7 @@ class SeniorCitizenController extends Controller
 
         return SeniorCitizen::withTrashed()
             ->whereDate('birthdate', $data['birthdate'])
-            ->get(['id', 'osca_id_number', 'first_name', 'last_name', 'deleted_at'])
+            ->get(['id', 'barangay_id', 'osca_id_number', 'first_name', 'last_name', 'deleted_at'])
             ->first(fn (SeniorCitizen $senior) => $normalize($senior->first_name) === $firstName
                 && $normalize($senior->last_name) === $lastName);
     }
@@ -717,7 +717,7 @@ class SeniorCitizenController extends Controller
                     ][$data['benefit']] ?? $data['benefit'];
                     $benefit = Benefit::where('benefit_name', $benefitName)->where('status', 'active')->first();
                     abort_if(! $benefit, 422, 'A valid benefit is required.');
-                    $this->abortIfDuplicate($data);
+                    $this->abortIfDuplicate($request, $data);
 
                     $oscaId = $data['osca_id_number'] ?? null;
                     if ($oscaId) {
@@ -774,7 +774,13 @@ class SeniorCitizenController extends Controller
                 foreach ($storedPaths as $path) {
                     PhotoBackup::delete($path);
                 }
-                $failed[] = ['row' => $index + 2, 'message' => $exception->getMessage()];
+                $message = 'The record could not be saved. Please try again or contact the administrator.';
+                if ($exception instanceof HttpExceptionInterface && in_array($exception->getStatusCode(), [403, 422], true)) {
+                    $message = $exception->getMessage();
+                } else {
+                    Log::error('Senior import row failed.', ['row' => $index + 2, 'exception_type' => $exception::class]);
+                }
+                $failed[] = ['row' => $index + 2, 'message' => $message];
                 continue;
             }
             $created[] = ['row' => $index + 2, 'osca_id_number' => $senior->osca_id_number];
@@ -990,13 +996,14 @@ class SeniorCitizenController extends Controller
      * ignoring letter case and extra spaces. Archived records count too: they are restored
      * from the archive rather than registered again.
      */
-    private function abortIfDuplicate(array $data): void
+    private function abortIfDuplicate(Request $request, array $data): void
     {
         $existing = $this->findDuplicate($data);
         if (! $existing) {
             return;
         }
 
+        abort_unless($this->withinScope($request, $existing), 422, 'Possible duplicate: contact the Admin to review this registration.');
         abort(422, $existing->trashed()
             ? "Possible duplicate: an archived record (OSCA ID {$existing->osca_id_number}) has the same name and birthdate. Ask the Admin to restore it instead of registering again."
             : "Possible duplicate: a senior with the same name and birthdate is already registered (OSCA ID {$existing->osca_id_number}). The record was not saved.");
@@ -1041,7 +1048,13 @@ class SeniorCitizenController extends Controller
 
     private function authorizeScope(Request $request, SeniorCitizen $senior): void
     {
-        abort_if($request->user()->role === 'president' && $request->user()->barangay_id !== $senior->barangay_id, 403, 'This record is outside your barangay.');
+        abort_unless($this->withinScope($request, $senior), 403, 'This record is outside your barangay.');
+    }
+
+    private function withinScope(Request $request, SeniorCitizen $senior): bool
+    {
+        $user = $request->user();
+        return $user->role !== 'president' || ($user->barangay_id !== null && $user->barangay_id === $senior->barangay_id);
     }
 
     private function nextOscaId(): string

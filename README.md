@@ -122,7 +122,7 @@ The dev server proxies `/api` and `/storage` to `http://127.0.0.1:8000`. To poin
 
 ### Demo accounts
 
-The development seeder creates sample accounts for each role. Their sign-in details are defined in `backend/database/seeders/DatabaseSeeder.php`.
+Set the demo passwords in your local backend environment before the first migration and seed. See the [backend setup](backend/README.md) for the variable names. For Playwright sign-in tests, supply `E2E_ADMIN_EMAIL`, `E2E_ADMIN_PASSWORD`, `E2E_PRESIDENT_EMAIL`, and `E2E_PRESIDENT_PASSWORD` in the test process environment using dedicated test accounts that have completed their first password change.
 
 > [!WARNING]
 > These accounts are for local development only. Never run the development seeder against a production database.

@@ -67,6 +67,18 @@ class FailedTestCaseFixesTest extends TestCase
         $this->register()->assertStatus(422)->assertJsonPath('message', fn (string $message) => str_contains($message, 'archived record'));
     }
 
+    public function test_duplicate_checks_keep_another_barangays_osca_id_private(): void
+    {
+        $senior = SeniorCitizen::findOrFail($this->register()->assertCreated()->json('id'));
+        $other = Barangay::create(['barangay_name' => 'Other barangay']);
+        $senior->update(['barangay_id' => $other->id]);
+
+        $this->getJson('/api/seniors/duplicate-check?first_name=Juan&last_name=Dela%20Cruz&birthdate=1945-01-01')
+            ->assertOk()->assertJsonPath('duplicate', true)->assertJsonPath('osca_id_number', null)
+            ->assertDontSee($senior->osca_id_number);
+        $this->register()->assertUnprocessable()->assertDontSee($senior->osca_id_number);
+    }
+
     /** HD-005 */
     public function test_head_rejects_a_registration_with_a_reason_the_president_can_see(): void
     {

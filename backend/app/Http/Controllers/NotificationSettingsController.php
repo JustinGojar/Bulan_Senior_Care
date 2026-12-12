@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\Transport\GmailScriptTransport;
 use App\Support\AdvisorySettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -57,7 +58,8 @@ class NotificationSettingsController extends Controller
             return filled(config('services.brevo.key'));
         }
         if ($mailer === 'gmail') {
-            return filled(config('services.gmail_script.url')) && filled(config('services.gmail_script.secret'));
+            return GmailScriptTransport::isDeploymentUrl((string) config('services.gmail_script.url'))
+                && filled(config('services.gmail_script.secret'));
         }
         if ($mailer === 'mailjet') {
             return filled(config('services.mailjet.key')) && filled(config('services.mailjet.secret'));

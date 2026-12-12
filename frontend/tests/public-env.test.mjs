@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertPublicEnvironment } from "../scripts/public-env.mjs";
+import { assertPublicEnvironment, backendProxyUrl } from "../scripts/public-env.mjs";
+
+test("the deployed API proxy requires HTTPS and keeps credentials out of route rules", () => {
+  assert.equal(backendProxyUrl(undefined), undefined);
+  assert.equal(backendProxyUrl("https://api.example.test/"), "https://api.example.test");
+  for (const value of [
+    "http://api.example.test",
+    "https://user@api.example.test",
+    "https://api.example.test/?token=fixture",
+  ]) {
+    assert.throws(() => backendProxyUrl(value), /BACKEND_URL must be an HTTPS URL/);
+  }
+});
 
 test("public URL settings are allowed but browser API secrets fail the build", () => {
   assert.doesNotThrow(() => assertPublicEnvironment({ VITE_API_URL: "/api" }));

@@ -46,7 +46,9 @@ class DocumentReviewTest extends TestCase
         ]);
         Bus::assertDispatchedAfterResponse(DeliverAdvisory::class, fn (DeliverAdvisory $job) => $job->channel === 'email'
             && $job->recipient === 'president@example.test'
-            && $job->message === $message);
+            && $job->releaseSchedule === null
+            && ! str_contains(serialize($job), $senior->osca_id_number)
+            && ! str_contains(serialize($job), 'blurry'));
     }
 
     public function test_a_review_needs_a_note_and_a_pending_registration(): void
@@ -139,7 +141,8 @@ class DocumentReviewTest extends TestCase
             'source_type' => 'registration_review',
         ]);
         Bus::assertDispatchedAfterResponse(DeliverAdvisory::class, fn (DeliverAdvisory $job) => $job->recipient === 'president@example.test'
-            && $job->subject === 'Lola Reyes is not eligible');
+            && $job->releaseSchedule === null
+            && ! str_contains(serialize($job), 'Lola Reyes'));
 
         // Later edits to a decided record do not notify again.
         $this->putJson("/api/seniors/{$senior->osca_id_number}", ['address' => 'Purok 2'])->assertOk();

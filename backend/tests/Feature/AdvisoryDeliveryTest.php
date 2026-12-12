@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Support\AdvisoryDispatcher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -108,6 +109,21 @@ class AdvisoryDeliveryTest extends TestCase
 
         AdvisoryDispatcher::forBenefitRelease('Social Pension', '2026-Q4', 'October 31, 2026');
         Queue::assertPushed(DeliverAdvisory::class, 2);
+        Queue::assertPushed(DeliverAdvisory::class, fn (DeliverAdvisory $job) => $job->releaseSchedule === [
+            'name' => 'Social Pension', 'period' => '2026-Q4', 'date' => 'October 31, 2026',
+        ]);
         Queue::assertNotPushed(DeliverAdvisory::class, fn (DeliverAdvisory $job) => $job->channel !== 'email');
+    }
+
+    public function test_previously_queued_private_text_is_omitted_when_mail_is_sent(): void
+    {
+        \App\Support\AdvisorySettings::save(['email_advisories' => true]);
+        $job = new DeliverAdvisory('email', 'recipient@example.test');
+        $job->__unserialize(['subject' => 'Private resident name', 'message' => 'Private review note']);
+        $job->handle();
+
+        $email = Mail::mailer('array')->getSymfonyTransport()->messages()->sole()->getOriginalMessage();
+        $this->assertSame('Bulan SeniorCare update', $email->getSubject());
+        $this->assertSame('Sign in to Bulan SeniorCare to review the latest update for your barangay.', $email->getTextBody());
     }
 }

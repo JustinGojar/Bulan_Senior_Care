@@ -17,6 +17,10 @@ class BscaPresidentSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->environment('production')) {
+            throw new \RuntimeException('Demo seeding is disabled in production. Provision real accounts separately.');
+        }
+
         Role::findOrCreate('president', 'web');
 
         $created = 0;
@@ -53,8 +57,5 @@ class BscaPresidentSeeder extends Seeder
         }
 
         $this->command?->info("Created {$created} BSCA president accounts.");
-        if ($created > 0) {
-            $this->command?->info("New BSCA accounts' temporary password: {$temporaryPassword}");
-        }
     }
 }

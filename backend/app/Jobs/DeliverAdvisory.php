@@ -17,12 +17,16 @@ class DeliverAdvisory implements ShouldQueue
 
     public int $tries = 3;
 
+    /** @var array{name: string, period: string, date: string}|null */
+    public ?array $releaseSchedule = null;
+
     public function __construct(
         public string $channel,
         public string $recipient,
-        public string $subject,
-        public string $message,
-    ) {}
+        ?array $releaseSchedule = null,
+    ) {
+        $this->releaseSchedule = $releaseSchedule;
+    }
 
     public function backoff(): array
     {
@@ -36,8 +40,17 @@ class DeliverAdvisory implements ShouldQueue
             return;
         }
 
-        Mail::raw($this->message, function (Message $mail): void {
-            $mail->to($this->recipient)->subject($this->subject);
+        // Jobs queued before this change may contain private review text. Only
+        // schedule fields from the new format may be used in outgoing mail.
+        $subject = 'Bulan SeniorCare update';
+        $body = 'Sign in to Bulan SeniorCare to review the latest update for your barangay.';
+        if ($schedule = $this->releaseSchedule) {
+            $subject = $schedule['name'].' distribution schedule';
+            $body = "{$schedule['name']} distribution is scheduled for {$schedule['date']} ({$schedule['period']}).";
+        }
+
+        Mail::raw($body, function (Message $mail) use ($subject): void {
+            $mail->to($this->recipient)->subject($subject);
         });
     }
 }

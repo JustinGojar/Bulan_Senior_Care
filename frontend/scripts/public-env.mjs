@@ -1,3 +1,15 @@
+// The deployed proxy forwards API bodies and session cookies to this server.
+export function backendProxyUrl(value) {
+  if (!value) return undefined;
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error(
+      "BACKEND_URL must be an HTTPS URL without credentials, a query, or a fragment.",
+    );
+  }
+  return url.href.replace(/\/$/, "");
+}
+
 // Vite embeds VITE_* values in browser bundles. Only these public settings belong there.
 export function assertPublicEnvironment(environment) {
   const allowed = new Set([

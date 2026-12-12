@@ -51,18 +51,15 @@ class MailjetTransport extends AbstractTransport
         try {
             $response = Http::withBasicAuth($this->key, $this->secret)
                 ->acceptJson()
+                ->withoutRedirecting()
                 ->timeout($this->timeout)
                 ->post('https://api.mailjet.com/v3.1/send', ['Messages' => [$payload]]);
-        } catch (Throwable $exception) {
-            throw new TransportException('Could not reach Mailjet: '.$exception->getMessage(), 0, $exception);
+        } catch (Throwable) {
+            throw new TransportException('Could not reach Mailjet.');
         }
 
-        if ($response->failed() || $response->json('Messages.0.Status') !== 'success') {
-            throw new TransportException(sprintf(
-                'Mailjet rejected the email (HTTP %d): %s',
-                $response->status(),
-                $response->json('Messages.0.Errors.0.ErrorMessage') ?? $response->json('ErrorMessage') ?? $response->body(),
-            ));
+        if (! $response->successful() || $response->json('Messages.0.Status') !== 'success') {
+            throw new TransportException(sprintf('Mailjet rejected the email (HTTP %d).', $response->status()));
         }
 
         if ($messageId = $response->json('Messages.0.To.0.MessageID')) {

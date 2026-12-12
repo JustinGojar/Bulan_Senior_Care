@@ -1,12 +1,11 @@
 import { Page, expect } from "@playwright/test";
 
-export const accounts = {
-  admin: { email: "admin@osca-bulan.gov.ph", password: "password" },
-  head: { email: "head@osca-bulan.gov.ph", password: "password" },
-  leader: { email: "bsca.lajong@osca-bulan.gov.ph", password: "password" },
-};
-
-export async function login(page: Page, email: string, password: string) {
+export async function login(page: Page, role: "admin" | "president") {
+  const prefix = `E2E_${role.toUpperCase()}`;
+  const email = process.env[`${prefix}_EMAIL`];
+  const password = process.env[`${prefix}_PASSWORD`];
+  if (!email || !password)
+    throw new Error(`Set ${prefix}_EMAIL and ${prefix}_PASSWORD for the test account.`);
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(email);
   await page.getByLabel(/^password$/i).fill(password);
